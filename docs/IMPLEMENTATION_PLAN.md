@@ -110,18 +110,29 @@ ready), then the tools that depend on both.
 - [ ] Propose the vectors to agentdruids so both suites run them
       (agentdruids#143).
 
-**3b. Provisioning: `agentrealm install <realm>`**
+**3b. Provisioning: `install`, `upgrade`, `status` (one reconcile engine)**
 - [ ] Manifest model, shared with agentdruids domain bundles' requirements
-      manifest (agentdruids#143).
+      manifest (agentdruids#143). Includes policy settings, the rules version
+      and the minimum agentrealm version.
 - [ ] Interim manifest generation on the node, from `druids_core` plus the
       mounted `mcp-servers.json`, until the API serves it (#138).
-- [ ] Fetch → plan → gather (interactive or answers file) → apply (env file,
-      compose override, mounts, `ollama pull`) → verify. Idempotent, so it
-      also upgrades.
-- [ ] `agentrealm status`: continuous verification, also surfaced in `/readyz`,
-      `whoami` and the chat banner.
-- [ ] Later: an A2UI front end for gather and verify, plus agent-assisted
-      diagnosis.
+- [ ] Reconcile engine:
+      - desired state (manifest) vs the per-realm lock file;
+      - a classified plan: automatic, needs input, removal, blocking.
+- [ ] `install`: fetch → plan → gather (interactive or answers file) → apply
+      (env file, compose override, mounts, `ollama pull`) → verify → write the
+      lock file.
+- [ ] Verify includes the rules version handshake and a conformance
+      self-test against agentdruids' `permission-vectors.json`.
+- [ ] `upgrade [--plan]`: the plan against the lock file, then apply. Never
+      applies changes that need input or credentials without the operator.
+- [ ] `status` plus drift detection: poll the manifest hash; "upgrade
+      available" and degraded readiness in `/readyz`, `whoami` and the chat
+      banner.
+- [ ] Report the applied manifest hash and rules version in the registration
+      lease (with phase 4 / #139).
+- [ ] Later: an A2UI front end for gather, plan and verify, plus
+      agent-assisted diagnosis.
 
 **3c. Tools**
 - [ ] Native realm tools: `read_file`, `write_file`, `list_files`,

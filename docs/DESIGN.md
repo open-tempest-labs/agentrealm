@@ -410,15 +410,32 @@ adopt them too:
   on any server. agentrealm accepts them for compatibility, logs a warning,
   and an operator can reject them.
 
-**Staying on par.**
+**Staying on par.** "The rules" means three things, and each travels
+differently:
+- **Policy data** (grants, realm bindings, server `tools` patterns) is reloaded
+  continuously from agentdruids by the catalog refresh. It needs neither
+  install nor upgrade.
+- **Policy settings** (deployment-wide modes such as legacy bare names
+  warn/reject) are imported through the manifest (§8.5), so both systems run
+  in the same mode.
+- **Rule semantics** are code on each side. They are kept equal as follows:
+
 1. **One source of policy data:** the agentdruids database, later the API
    (#137/#138). agentrealm never keeps a second copy.
 2. **One written definition of the rules**, with a shared
    `permission-vectors.json` of cases and expected results. Both repos run it
    in their tests, so a change made in only one fails CI.
-3. **Later, a shared policy engine** (e.g. Cedar, native in Rust with JS
+3. **A rules version handshake.** agentdruids declares the vectors version it
+   implements, and the node declares the versions it supports. On a mismatch,
+   `install`/`upgrade` stops and names what to upgrade, rather than silently
+   evaluating different rules.
+4. **A conformance self-test at install and upgrade.** The node fetches
+   agentdruids' `permission-vectors.json` and runs it against its own
+   `realm-policy`, proving parity for *that* deployment, not just in CI.
+5. **Later, a shared policy engine** (e.g. Cedar, native in Rust with JS
    bindings; its principal/action/resource model fits "user as druid on an
-   Elemental's tools"). The test vectors carry over unchanged.
+   Elemental's tools"). The semantics then become data that can be imported,
+   and the version handshake and vectors carry over unchanged.
 
 ### 8.4 Paths: `file:///` means "this runtime"
 
@@ -461,7 +478,7 @@ node fields:
 The manifest is generated, not hand-written, and is served with the realm
 bundle (agentdruids#138). The shared format is proposed in agentdruids#143.
 
-**Flow:** idempotent; re-running it after the manifest changes is an upgrade.
+**Flow:**
 1. **Fetch** the manifest.
 2. **Plan:** show what will be installed, pulled and mounted.
 3. **Gather:** secrets, host paths, choices. Interactive, or from an answers
@@ -470,8 +487,44 @@ bundle (agentdruids#138). The shared format is proposed in agentdruids#143.
    - write secrets to the node's secret store (env file for now);
    - generate a compose override with images and mounts;
    - pull models.
-5. **Verify:** connect to each server and list its tools, health checks, model
-   presence. The result is also reported continuously afterwards (§8.2).
+5. **Verify:**
+   - rules version handshake and conformance self-test (§8.3);
+   - connect to each server and list its tools; health checks;
+   - model presence.
+
+**What changes when.** Keeping upgrades rare depends on this split:
+- **Runtime data** (grants, definitions, prompt layers, realm bindings that
+  need nothing new installed) is hot-reloaded by the catalog refresh.
+- **Provisioning requirements** (servers to install, secrets, mounts, models,
+  rules version, minimum agentrealm version) change through **upgrade**.
+
+**Install and upgrade are one reconcile operation**: compare what agentdruids
+requires now with what this node has applied, then close the gap.
+- `install` writes a per-realm **lock file** recording what it applied: the
+  manifest content hash, the rules version, and what was installed, pulled and
+  mounted.
+- `upgrade` **shows a classified plan** against the lock file before applying
+  (`--plan` for a dry run):
+
+  | Class | Examples | Handling |
+  |---|---|---|
+  | Automatic | newer server image, model or prompt-layer update | applied after showing the plan |
+  | Needs input | new server needing a secret, new mount | gathered as at install |
+  | Removal | server unbound from the realm | stopped, config removed |
+  | Blocking | rules version unsupported, agentrealm too old | refused, naming what to upgrade |
+
+- **Drift detection.** A running node polls the manifest hash (cheap with the
+  agentdruids#138 ETag) and reports "upgrade available" in `status`,
+  `/readyz`, `whoami` and the chat banner. A change that makes the node
+  non-compliant (e.g. a newly required secret) marks readiness **degraded**,
+  rather than letting tools fail mid-session. Nothing needing input or
+  credentials is applied automatically.
+- **The engine knows too.** The node reports its applied manifest hash and
+  rules version in its registration lease (agentdruids#139), so placement can
+  avoid nodes whose requirements are stale.
+
+Commands: `install` (first time), `upgrade` (reconcile, plan first), `status`
+(drift report). All three share one engine.
 
 **A2UI front end.** The gather and verify steps map naturally to A2UI surfaces:
 forms for secrets and host paths, checklists for the plan and verification.
