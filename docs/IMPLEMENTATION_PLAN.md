@@ -93,17 +93,48 @@ session, streaming and cancellation paths that A2A and MCP will reuse.
 - [ ] API-backed grants (agentdruids#138) with delegated tokens (KnoxIDF).
 - [ ] Audit records: user → druid → Elemental → node, with acting mode.
 
-## Phase 3 — MCP client (realm-bound tools)
-- [ ] rmcp client pool per realm: streamable HTTP and child process.
-- [ ] Tool filtering by `mcp_tools` patterns (`server:*`, `server:tool_*`), with
-      the same semantics as agentdruids `routeToolThroughMCPGateway`.
-- [ ] Bridge MCP tools into the GDK `ToolOperation`.
-- [ ] `resource_access.allowedLocations` gating for file and URL tools.
+## Phase 3 — Tools, permissions and provisioning (DESIGN §8)
+Order matters: the rules come first, then provisioning (so nodes can be made
+ready), then the tools that depend on both.
+
+**3a. Permission rules (parity with agentdruids)**
+- [ ] `docs/permissions.md`: written rules (§8.3). Grammar, canonicalization,
+      escaping, legacy bare names, Elemental ∩ druid.
+- [ ] `spec/permission-vectors.json`: shared cases and expected results,
+      including the traversal, escaping and legacy-name cases.
+- [ ] `realm-policy` crate: a matcher plus decision function, tested against
+      the vectors.
+- [ ] Propose the vectors to agentdruids so both suites run them.
+
+**3b. Provisioning: `agentrealm install <realm>`**
+- [ ] Manifest model, shared with agentdruids domain bundles' requirements
+      manifest (agentdruids#143).
+- [ ] Interim manifest generation on the node, from `druids_core` plus the
+      mounted `mcp-servers.json`, until the API serves it (#138).
+- [ ] Fetch → plan → gather (interactive or answers file) → apply (env file,
+      compose override, mounts, `ollama pull`) → verify. Idempotent, so it
+      also upgrades.
+- [ ] `agentrealm status`: continuous verification, also surfaced in `/readyz`,
+      `whoami` and the chat banner.
+- [ ] Later: an A2UI front end for gather and verify, plus agent-assisted
+      diagnosis.
+
+**3c. Tools**
+- [ ] Native realm tools: `read_file`, `write_file`, `list_files`,
+      `process_files_batch`, `fetch_url`. Canonicalized paths, confined to
+      mounted roots, checked by `realm-policy`.
+- [ ] MCP client per locality: `anywhere` (direct), `central` (via the druids
+      MCP gateway), `node` (local instance from `install`).
+- [ ] Bridge allowed tools into the GDK `ToolOperation` per Elemental instance.
+      Every call is checked against the session principal.
+- [ ] ACP: tool calls → `tool_call` / `tool_call_update`; approvals →
+      `session/request_permission`; chat renders and answers them.
+- [ ] `search_worldtree` once agentdruids#140 lands.
 
 ## Phase 4 — Engine-facing interfaces (A2A + MCP server)
 - [ ] Inbound auth: verify engine-minted, per-activity delegated JWTs
       (`aud` = this node) against the agentdruids JWKS. Interim: a named
-      service token. See DESIGN §8.
+      service token. See DESIGN §9.
 - [ ] Outbound auth to agentdruids: a `private_key_jwt` assertion signed with
       the node's card key. Interim: a named service token.
 - [ ] RFC 9728 protected-resource metadata for `/mcp`.

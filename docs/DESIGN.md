@@ -146,7 +146,7 @@ for A2A task updates, ACP `session/update` notifications and A2UI surfaces.
 **System prompt.** This node rebuilds agentdruids' layered prompt: global →
 `elemental` type → realm `promptLayer` → `prompt_config.agentExtension`. The
 global and type layers are files in agentdruids (`prompts/`). We vendor or mount
-them and track drift; see §11.
+them and track drift; see §12.
 
 ## 6. Interfaces
 
@@ -172,9 +172,10 @@ them and track drift; see §11.
 
 ### 6.3 MCP client (realm → tool servers)
 - rmcp clients (streamable HTTP and child process), one pool per realm, shared
-  across sessions. Tool *visibility* is filtered per Elemental instance.
-- Credentials come from env vars named in the MCP server config, as in
-  agentdruids today.
+  across sessions. Tool *visibility* and every call are checked per Elemental
+  instance and session principal (§8.3).
+- How a node reaches a server depends on the server's **locality** (§8.2).
+  Node-local servers and credentials are set up by `agentrealm install` (§8.5).
 
 ### 6.4 ACP (local → realm)
 - `agentrealm acp` serves the Agent Client Protocol (v1) over stdio for
@@ -333,7 +334,155 @@ those druids' realms.
   agentdruids does today), with local JWKS/`aud` validation to follow. The
   dev Dex client is the public client `agentrealm`.
 
-## 8. Security
+## 8. Tools, permissions and provisioning
+
+Decided 2026-12-05. MCP servers are defined centrally, and a realm node is
+usually a different machine. The node also runs a different agent loop from
+the engine, so it doesn't inherit agentdruids' built-in tools. This section
+defines how a node gets the same tools, under the same permissions, and stays
+on par.
+
+### 8.1 Where tools come from
+
+| agentdruids tool | On a realm node |
+|---|---|
+| `read_file`, `write_file`, `list_files`, `process_files_batch` | **Native Rust realm tools.** They must run where the data is, which is the point of a node. |
+| `fetch_url` | Native Rust realm tool. |
+| `search_worldtree` | Realm tool backed by the agentdruids WorldTree API (§6.7, agentdruids#140). |
+| `get_step_content` | Covered by shared session contributions (§7.2). |
+| `message_agent`, `delegate_task`, `assign_simple_task` | Not offered in embodied mode, where the user coordinates. Revisit with orchestrated mode. |
+| `travel_to_realm` and other druid navigation | Not applicable: the session's druid and realms are fixed when it opens. |
+| MCP servers bound to the realm | rmcp clients, according to the server's locality (§8.2). |
+
+### 8.2 MCP server locality
+
+A server definition says where the server can run. This is a new field in
+the central definition (agentdruids#137).
+
+| Locality | Meaning | How a node reaches it | Credentials |
+|---|---|---|---|
+| `anywhere` | The same endpoint from any machine (SaaS, a shared service) | Directly | On the node: from its environment now, delegated later |
+| `central` | Runs with the agentdruids deployment (host-relative URL, druids network, stdio on the druids host) | **Through the druids MCP gateway**, so central enforcement and credentials still apply | Stay central |
+| `node` | Must run on the node, next to the data | The definition is a **template** (container image, package command or binary plus args). The node runs its own instance, set up by `install` (§8.5). | On the node |
+
+The node checks each server bound to its realms (connect, then `tools/list`)
+as part of `install`, and keeps reporting status in `/readyz`, in `whoami`,
+in the chat banner, and later in its A2A card. Placement (agentdruids#139) can
+therefore avoid nodes that lack a required node-local server, instead of
+failing mid-workflow.
+
+### 8.3 Permissions: the same rules, kept on par
+
+**The rules.** A tool call is allowed only if **every** check passes:
+
+- **MCP tool `server:tool`:**
+  1. `server` is bound to the Elemental's realm (`realms.mcp_servers`, or
+     legacy `realmBindings`);
+  2. the server definition's `tools` patterns include `tool`;
+  3. the Elemental's `mcpTools` include `server:pattern` matching `tool`;
+  4. the Elemental's realm is within the session principal's realms.
+- **File/URL tool on `location`:** the Elemental's `resourceAccess`
+  (`allowedLocations` ∪ `allowedFilePaths` ∪ `allowedUrls`) matches
+  `location`, **and** so does the assumed druid's `resourceAccess`.
+
+  The effective permission is **Elemental ∩ druid**: in embodied mode the user
+  acts within the druid's limits. **Open question:** does an empty druid
+  `resourceAccess` mean "no extra limit" or "deny"? agentdruids doesn't
+  enforce druid `resourceAccess` yet, so both sides must decide it together.
+
+**Pattern grammar** (same as agentdruids `ResourceAccessValidator`):
+- `*` matches within a path segment, `**` across segments, `?` one character.
+- `base/**/*` also matches `base` itself.
+- Tool patterns use `*` only.
+
+**Deliberate tightenings.** agentrealm enforces these, and agentdruids should
+adopt them too:
+- **Canonicalize before matching.** Resolve `.`/`..` and symlinks to the real
+  path, then match, then confine access to mounted roots. Matching the raw
+  string lets `file:///app/data/../../etc/passwd` pass a
+  `file:///app/data/**` grant.
+- **Escape tool patterns.** Only `*` is a wildcard; every other character is
+  literal.
+- **Legacy bare tool names** in `mcpTools` (without `server:`) match that tool
+  on any server. agentrealm accepts them for compatibility, logs a warning,
+  and an operator can reject them.
+
+**Staying on par.**
+1. **One source of policy data:** the agentdruids database, later the API
+   (#137/#138). agentrealm never keeps a second copy.
+2. **One written definition of the rules**, with a shared
+   `permission-vectors.json` of cases and expected results. Both repos run it
+   in their tests, so a change made in only one fails CI.
+3. **Later, a shared policy engine** (e.g. Cedar, native in Rust with JS
+   bindings; its principal/action/resource model fits "user as druid on an
+   Elemental's tools"). The test vectors carry over unchanged.
+
+### 8.4 Paths: `file:///` means "this runtime"
+
+A `file:///` grant names a path in the runtime that evaluates it, as the URI
+scheme implies. In Docker the **container path is the logical name**, and the
+**compose volume mount is the mapping**: `file:///app/data/reports` means the
+same thing in druids-app and in an agentrealm container, and each deployment
+decides which host data sits behind it. There is no new syntax for users.
+
+- `install` derives the container paths a realm's grants refer to and asks
+  where they live on this host, e.g. "this realm needs `/app/data/reports`".
+  It then writes the mounts.
+- **Native (non-Docker) runs:** `file:///app/data` is the host's real path.
+  Either run realms with file grants in Docker, or map path prefixes in the
+  node config (the same idea as a mount).
+- **Several realms in one container** share its mounts. Keep them apart with a
+  path convention (`/app/data/<realm>/…`) or one container per realm; `install`
+  enforces the chosen rule.
+- Paths are always canonicalized and confined to mounted roots (§8.3).
+
+### 8.5 Provisioning: `agentrealm install <realm>`
+
+A node is made ready by **installing** a realm from the central deployment,
+not by hand.
+
+**One requirements manifest, two consumers.** agentdruids' domain-bundle
+design (`docs/domain-bundles.md`) already defines a *requirements manifest*.
+It is generated by interrogating definitions at export and satisfied by a
+*gathering wizard* at import. Provisioning a node is the same pattern, sourced
+from the central deployment rather than a registry. The shared manifest gains
+node fields:
+
+| Kind | Manifest fields |
+|---|---|
+| MCP servers | locality; install spec (remote URL / container image / package command); required secrets (**names only**); required mounts; network needs; health check |
+| Models | provider + model per Elemental (native Ollama: `ollama pull`; cloud providers: which API keys must exist) |
+| Prompt layers | until they're served via the API |
+| Paths | the container paths referenced by `resourceAccess` grants (§8.4) |
+
+The manifest is generated, not hand-written, and is served with the realm
+bundle (agentdruids#138). The shared format is proposed in agentdruids#143.
+
+**Flow:** idempotent; re-running it after the manifest changes is an upgrade.
+1. **Fetch** the manifest.
+2. **Plan:** show what will be installed, pulled and mounted.
+3. **Gather:** secrets, host paths, choices. Interactive, or from an answers
+   file for headless/SSH/CI use.
+4. **Apply:**
+   - write secrets to the node's secret store (env file for now);
+   - generate a compose override with images and mounts;
+   - pull models.
+5. **Verify:** connect to each server and list its tools, health checks, model
+   presence. The result is also reported continuously afterwards (§8.2).
+
+**A2UI front end.** The gather and verify steps map naturally to A2UI surfaces:
+forms for secrets and host paths, checklists for the plan and verification.
+The same surfaces can serve agentdruids' bundle-import wizard. Where it is
+genuinely AI-driven, an agent diagnoses verification failures (port conflicts,
+missing models, unreachable servers) and proposes fixes in the same surface.
+
+Rules:
+- The deterministic CLI comes first; A2UI is a second front end over the same
+  manifest.
+- Secrets entered in an A2UI form go straight to the secret store, never into
+  a model's context.
+
+## 9. Security
 
 
 Target identity model (agreed with the agentdruids authentication design):
@@ -374,7 +523,7 @@ Current mechanics:
     container and its own credentials.
 - **Secrets:** provider and API keys come from env vars, never from the database.
 
-## 9. Deployment (docker-compose)
+## 10. Deployment (docker-compose)
 
 - **No shared Docker network.** The node reaches agentdruids through
   **published ports** on `DRUIDS_HOST`:
@@ -404,16 +553,16 @@ Current mechanics:
   - `/readyz` checks the database and that every configured realm is loaded.
 - **Interim caveat:** direct DB access across hosts exposes Postgres (dev
   credentials, `scram-sha-256` from any address). The target is the
-  agentdruids API (§4.1, agentdruids#138) with node credentials (§8).
+  agentdruids API (§4.1, agentdruids#138) with node credentials (§9).
 
-## 10. Observability
+## 11. Observability
 - `tracing` with `RUST_LOG`, writing logs to stderr; stdout is reserved for
   ACP/MCP stdio.
 - Planned: a Prometheus `/metrics` endpoint (agentdruids already runs
   Prometheus/Grafana), with session, turn, token and tool-call counters, and
   OpenTelemetry spans tagged with `coordination_session_id` and `step_id`.
 
-## 11. Open questions
+## 12. Open questions
 
 Resolved on 2026-12-04:
 - **Placement:** nodes self-register with an A2A card and a lease (§6.6, agentdruids#139).
