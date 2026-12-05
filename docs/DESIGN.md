@@ -386,9 +386,12 @@ failing mid-workflow.
   `location`, **and** so does the assumed druid's `resourceAccess`.
 
   The effective permission is **Elemental ∩ druid**: in embodied mode the user
-  acts within the druid's limits. **Open question:** does an empty druid
-  `resourceAccess` mean "no extra limit" or "deny"? agentdruids doesn't
-  enforce druid `resourceAccess` yet, so both sides must decide it together.
+  acts within the druid's limits. **An empty druid `resourceAccess` grants
+  nothing** (decided 2026-12-05, least privilege). agentdruids should adopt the
+  same rule when it turns on session-layer enforcement.
+
+The rules are written out precisely in [`docs/permissions.md`](permissions.md)
+and implemented by the `realm-policy` crate.
 
 **Pattern grammar** (same as agentdruids `ResourceAccessValidator`):
 - `*` matches within a path segment, `**` across segments, `?` one character.

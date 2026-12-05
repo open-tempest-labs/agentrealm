@@ -4,6 +4,7 @@ members = [
     "crates/realm-core",
     "crates/realm-store",
     "crates/realm-auth",
+    "crates/realm-policy",
     "crates/realm-runtime",
     "crates/realm-mcp",
     "crates/realm-a2a",
@@ -23,6 +24,7 @@ license = "Apache-2.0"
 realm-core = { path = "crates/realm-core" }
 realm-store = { path = "crates/realm-store" }
 realm-auth = { path = "crates/realm-auth" }
+realm-policy = { path = "crates/realm-policy" }
 realm-runtime = { path = "crates/realm-runtime" }
 realm-mcp = { path = "crates/realm-mcp" }
 realm-a2a = { path = "crates/realm-a2a" }
@@ -46,6 +48,8 @@ a2ui-types = { version = "0.3" }
 # Runtime / infra
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
+regex = "1"
+url = "2"
 futures = "0.3"
 async-trait = "0.1"
 axum = "0.8"

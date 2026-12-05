@@ -127,6 +127,7 @@ mod tests {
             accessible_realms: realms.iter().map(|r| r.to_string()).collect(),
             prompt_config: None,
             system_prompt: None,
+            resource_access: None,
         }
     }
 

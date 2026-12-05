@@ -97,14 +97,18 @@ session, streaming and cancellation paths that A2A and MCP will reuse.
 Order matters: the rules come first, then provisioning (so nodes can be made
 ready), then the tools that depend on both.
 
-**3a. Permission rules (parity with agentdruids)**
-- [ ] `docs/permissions.md`: written rules (§8.3). Grammar, canonicalization,
-      escaping, legacy bare names, Elemental ∩ druid.
-- [ ] `spec/permission-vectors.json`: shared cases and expected results,
-      including the traversal, escaping and legacy-name cases.
-- [ ] `realm-policy` crate: a matcher plus decision function, tested against
-      the vectors.
-- [ ] Propose the vectors to agentdruids so both suites run them.
+**3a. Permission rules (parity with agentdruids)** (done 2026-12-05)
+- [x] `docs/permissions.md`: written rules (§8.3). Grammar, normalization,
+      escaping, legacy bare names, Elemental ∩ druid; empty druid = deny.
+- [x] `spec/permission-vectors.json` v1: 59 cases across tool patterns,
+      location patterns, normalization, MCP decisions and location decisions,
+      including traversal, escaping and legacy-name cases.
+- [x] `realm-policy` crate: pure matchers plus `check_mcp` / `check_location`,
+      with conformance tests that load the vectors.
+- [x] Model: full `resourceAccess` (`allowedLocations` ∪ `allowedFilePaths` ∪
+      `allowedUrls`) on Elementals and druids.
+- [ ] Propose the vectors to agentdruids so both suites run them
+      (agentdruids#143).
 
 **3b. Provisioning: `agentrealm install <realm>`**
 - [ ] Manifest model, shared with agentdruids domain bundles' requirements

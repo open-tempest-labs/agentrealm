@@ -1,0 +1,15 @@
+[package]
+name = "realm-policy"
+description = "Tool permission rules shared with agentdruids (docs/permissions.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+regex.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

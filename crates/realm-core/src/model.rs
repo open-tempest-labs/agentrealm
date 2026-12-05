@@ -112,6 +112,23 @@ pub struct PromptConfig {
 pub struct ResourceAccess {
     #[serde(default)]
     pub allowed_locations: Vec<String>,
+    #[serde(default)]
+    pub allowed_file_paths: Vec<String>,
+    #[serde(default)]
+    pub allowed_urls: Vec<String>,
+}
+
+impl ResourceAccess {
+    /// All grant patterns: `allowedLocations` ∪ `allowedFilePaths` ∪
+    /// `allowedUrls` (docs/permissions.md §2).
+    pub fn grants(&self) -> Vec<String> {
+        self.allowed_locations
+            .iter()
+            .chain(&self.allowed_file_paths)
+            .chain(&self.allowed_urls)
+            .cloned()
+            .collect()
+    }
 }
 
 /// A row of `druids_core.model_configurations`.
@@ -222,6 +239,10 @@ pub struct DruidDefinition {
     pub accessible_realms: Vec<Slug>,
     pub prompt_config: Option<PromptConfig>,
     pub system_prompt: Option<String>,
+    /// The druid's own file/URL grants. In embodied mode the effective
+    /// permission is Elemental ∩ druid, and empty grants nothing
+    /// (docs/permissions.md §5).
+    pub resource_access: Option<ResourceAccess>,
 }
 
 /// Parse `realm_access.accessibleRealms`, which agentdruids stores either as

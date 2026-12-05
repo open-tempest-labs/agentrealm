@@ -3124,6 +3124,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "realm-policy"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "realm-runtime"
 version = "0.1.0"
 dependencies = [
