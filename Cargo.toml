@@ -1,0 +1,73 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/realm-core",
+    "crates/realm-store",
+    "crates/realm-auth",
+    "crates/realm-runtime",
+    "crates/realm-mcp",
+    "crates/realm-a2a",
+    "crates/realm-acp",
+    "crates/realm-a2ui",
+    "crates/agentrealm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Internal crates
+realm-core = { path = "crates/realm-core" }
+realm-store = { path = "crates/realm-store" }
+realm-auth = { path = "crates/realm-auth" }
+realm-runtime = { path = "crates/realm-runtime" }
+realm-mcp = { path = "crates/realm-mcp" }
+realm-a2a = { path = "crates/realm-a2a" }
+realm-acp = { path = "crates/realm-acp" }
+realm-a2ui = { path = "crates/realm-a2ui" }
+
+# Goose Development Kit (GDK), published as "oi-kit" (Open Intelligence Kit).
+# Alpha: pin exact versions and upgrade deliberately.
+oi-kit-agent = { version = "=0.1.0-alpha.16" }
+oi-kit-providers = { version = "=0.1.0-alpha.16", features = ["rustls-tls"] }
+oi-kit-provider-types = { version = "=0.1.0-alpha.16" }
+
+# Agentic protocols
+rmcp = { version = "3.12", default-features = false }
+# Must track the ACP line used by oi-kit (goose-acp-types pins agent-client-protocol-schema =1.9.1).
+agent-client-protocol = { version = "2.2" }
+a2a-lf = { version = "0.4" }
+a2a-server-lf = { version = "0.6" }
+a2ui-types = { version = "0.3" }
+
+# Runtime / infra
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+axum = "0.8"
+# Same major as oi-kit/rmcp to avoid a second reqwest.
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
+tower-http = { version = "0.6", features = ["trace", "cors"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros", "migrate"] }
+
+# Serialization / config / CLI
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+figment = { version = "0.10", features = ["toml", "env"] }
+clap = { version = "4", features = ["derive", "env"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+# Errors / observability
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,39 @@
+# agentrealm node configuration. Every key can be overridden with
+# AGENTREALM_<KEY> env vars, using "__" for nesting (AGENTREALM_DATABASE__URL).
+
+node_id = "agentrealm-local"
+# Realm slugs (druids_core.realms.slug_id) hosted by this node.
+realms = ["launch-visibility"]
+# agentdruids prompts/ directory (global + agent-type prompt layers).
+prompts_dir = "../agentdruids-dev/prompts"
+
+[http]
+bind = "0.0.0.0:7700"
+public_url = "http://localhost:7700"
+
+[database]
+url = "postgresql://druids_user:druids_pass_dev@localhost:5432/druids"
+max_connections = 8
+refresh_secs = 60
+
+[engine]
+url = "http://localhost:3000"
+# service_token = "druids-dev-internal-token"
+
+[providers]
+ollama_url = "http://127.0.0.1:11434"
+openai_url = "https://api.openai.com"
+anthropic_url = "https://api.anthropic.com"
+
+# User login (device code). The issuer is the agentdruids OIDC provider.
+[auth]
+issuer = "http://localhost:5556/dex"
+client_id = "agentrealm"
+scopes = "openid email profile groups offline_access"
+# internal_issuer = "http://host.docker.internal:5556/dex"   # back-channel, if different
+# credentials_path = "~/.config/agentrealm/credentials.json" # default
+
+[limits]
+max_concurrent_sessions = 64
+session_idle_timeout_secs = 1800
+max_turns = 10

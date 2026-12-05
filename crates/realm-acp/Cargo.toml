@@ -1,0 +1,17 @@
+[package]
+name = "realm-acp"
+description = "ACP (Agent Client Protocol) local interface to the realm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+realm-core.workspace = true
+realm-runtime.workspace = true
+realm-auth.workspace = true
+agent-client-protocol.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true

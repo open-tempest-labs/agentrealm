@@ -1,0 +1,10 @@
+[package]
+name = "realm-mcp"
+description = "MCP server (realm tools) and MCP client (realm-bound tool servers)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rmcp = { workspace = true, features = ["server", "client", "macros", "schemars", "transport-io", "transport-streamable-http-server", "transport-streamable-http-client-reqwest", "auth"] }

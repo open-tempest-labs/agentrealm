@@ -1,0 +1,27 @@
+[package]
+name = "realm-runtime"
+description = "Per-session Elemental instances built on the Goose Development Kit (oi-kit)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+realm-core.workspace = true
+realm-store.workspace = true
+oi-kit-agent.workspace = true
+oi-kit-providers.workspace = true
+oi-kit-provider-types.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "transport-child-process"] }
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+futures.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "realm-a2ui"
+description = "A2UI surface generation from realm session events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+a2ui-types.workspace = true

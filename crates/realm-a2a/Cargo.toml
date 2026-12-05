@@ -1,0 +1,11 @@
+[package]
+name = "realm-a2a"
+description = "A2A server: the remote extension interface used by the agentdruids engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+a2a-lf.workspace = true
+a2a-server-lf.workspace = true
