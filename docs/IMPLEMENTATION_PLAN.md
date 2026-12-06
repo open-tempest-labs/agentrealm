@@ -150,15 +150,27 @@ ready), then the tools that depend on both.
       agent-assisted diagnosis.
 
 **3c. Tools**
-- [ ] Native realm tools: `read_file`, `write_file`, `list_files`,
-      `process_files_batch`, `fetch_url`. Canonicalized paths, confined to
-      mounted roots, checked by `realm-policy`.
+- [x] Native realm tools: `read_file`, `write_file`, `list_files`,
+      `fetch_url` (agentdruids parameter names; `realm-runtime/src/tools.rs`).
+      - Checked by `realm-policy`: Elemental ∩ druid.
+      - Paths resolve only inside provisioned mounts (native: lock host paths;
+        container: container paths).
+      - The real path is re-checked after following symlinks.
+      - Directories are checked as `…/`, so `base/**` allows listing `base`.
+      - Each URL redirect hop is re-checked.
+- [x] Approvals (decided 2026-12-06): reads run automatically; writes and URL
+      fetches ask through ACP `session/request_permission`. `chat` prompts
+      `allow? [y/N]`; `run` denies unless `--approve`.
+- [x] ACP: tool requests and results become `tool_call` and
+      `tool_call_update` (kind, status, output); `chat` renders ⚙ / ✓ / ✗.
+- [x] Verified live on `gemma4:31b`: list → read → write; approve and reject
+      in chat.
+- [ ] `process_files_batch`; tool approvals configurable per agent via
+      agentdruids' `toolPermissions`.
 - [ ] MCP client per locality: `anywhere` (direct), `central` (via the druids
       MCP gateway), `node` (local instance from `install`).
 - [ ] Bridge allowed tools into the GDK `ToolOperation` per Elemental instance.
       Every call is checked against the session principal.
-- [ ] ACP: tool calls → `tool_call` / `tool_call_update`; approvals →
-      `session/request_permission`; chat renders and answers them.
 - [ ] `search_worldtree` once agentdruids#140 lands.
 
 ## Phase 4 — Engine-facing interfaces (A2A + MCP server)

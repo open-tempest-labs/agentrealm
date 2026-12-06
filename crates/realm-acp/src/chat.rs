@@ -19,10 +19,11 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     schema::v1::{
         AuthMethod, CancelNotification, ContentBlock, ErrorCode, InitializeRequest,
-        InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest,
-        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SessionId,
-        SessionMode, SessionNotification, SessionUpdate, SetSessionModeRequest, StopReason,
-        TextContent,
+        InitializeResponse, NewSessionRequest, NewSessionResponse, PermissionOptionId,
+        PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+        RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionMode,
+        SessionNotification, SessionUpdate, SetSessionModeRequest, StopReason, TextContent,
+        ToolCallContent, ToolCallStatus,
     },
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -68,8 +69,48 @@ fn on_update(n: SessionNotification) {
             IN_THOUGHT.store(true, Relaxed);
             print_flush(&format!("{DIM}{}{RESET}", text(&c)));
         }
+        SessionUpdate::ToolCall(tc) => {
+            IN_THOUGHT.store(false, Relaxed);
+            print_flush(&format!("\n{DIM}⚙ {}{RESET}", tc.title));
+        }
+        SessionUpdate::ToolCallUpdate(u) => match u.fields.status {
+            Some(ToolCallStatus::Completed) => print_flush(&format!(" {DIM}✓{RESET}\n")),
+            Some(ToolCallStatus::Failed) => {
+                let why = u
+                    .fields
+                    .content
+                    .iter()
+                    .flatten()
+                    .find_map(|c| match c {
+                        ToolCallContent::Content(c) => match &c.content {
+                            ContentBlock::Text(t) => t.text.lines().next().map(str::to_owned),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                print_flush(&format!(" {DIM}✗ {why}{RESET}\n"));
+            }
+            _ => {}
+        },
         _ => {}
     }
+}
+
+/// A permission request routed to the REPL, which owns the terminal.
+type PermissionAsk = (
+    RequestPermissionRequest,
+    Responder<RequestPermissionResponse>,
+);
+
+fn option_of(
+    req: &RequestPermissionRequest,
+    kind: PermissionOptionKind,
+) -> Option<PermissionOptionId> {
+    req.options
+        .iter()
+        .find(|o| o.kind == kind)
+        .map(|o| o.option_id.clone())
 }
 
 fn list(modes: &[SessionMode], current: &str) {
@@ -92,6 +133,7 @@ pub async fn run(opts: ChatOptions) -> anyhow::Result<()> {
     let agent = AcpAgent::new(config);
     let outcome = std::sync::Arc::new(std::sync::Mutex::new(None::<anyhow::Error>));
     let failure = outcome.clone();
+    let (perm_tx, perm_rx) = tokio::sync::mpsc::unbounded_channel::<PermissionAsk>();
 
     agent_client_protocol::Client
         .builder()
@@ -104,20 +146,25 @@ pub async fn run(opts: ChatOptions) -> anyhow::Result<()> {
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            // No realm tools need approval yet; decline anything that asks.
-            async move |_req: RequestPermissionRequest,
+            // Tool approvals: hand them to the REPL (it owns stdin) without
+            // blocking the dispatch loop.
+            async move |req: RequestPermissionRequest,
                         responder: Responder<RequestPermissionResponse>,
                         _cx| {
-                responder.respond(RequestPermissionResponse::new(
-                    RequestPermissionOutcome::Cancelled,
-                ))
+                match perm_tx.send((req, responder)) {
+                    Ok(()) => Ok(()),
+                    Err(e) => e.0.1.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    )),
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
             // Keep the REPL's error as-is rather than wrapping it in a JSON-RPC
             // internal error, so the user sees the agent's message plainly.
-            *failure.lock().unwrap() = repl(cx, &opts).await.err();
+            let mut perm_rx = perm_rx;
+            *failure.lock().unwrap() = repl(cx, &opts, &mut perm_rx).await.err();
             Ok(())
         })
         .await?;
@@ -181,7 +228,11 @@ fn describe(e: agent_client_protocol::Error) -> anyhow::Error {
     }
 }
 
-async fn repl(cx: ConnectionTo<Agent>, opts: &ChatOptions) -> anyhow::Result<()> {
+async fn repl(
+    cx: ConnectionTo<Agent>,
+    opts: &ChatOptions,
+    permissions: &mut tokio::sync::mpsc::UnboundedReceiver<PermissionAsk>,
+) -> anyhow::Result<()> {
     let init = cx
         .send_request(InitializeRequest::new(ProtocolVersion::V1))
         .block_task()
@@ -268,6 +319,22 @@ async fn repl(cx: ConnectionTo<Agent>, opts: &ChatOptions) -> anyhow::Result<()>
                         r = &mut turn => break r?,
                         _ = tokio::signal::ctrl_c() => {
                             cx.send_notification(CancelNotification::new(session_id.clone()))?;
+                        }
+                        Some((req, responder)) = permissions.recv() => {
+                            let title = req.tool_call.fields.title.clone().unwrap_or_else(|| "tool call".into());
+                            print_flush(&format!("\n⚠ {title}: allow? [y/N] "));
+                            let answer = lines.next_line().await?.unwrap_or_default();
+                            let allowed = matches!(answer.trim(), "y" | "Y" | "yes");
+                            let kind = if allowed {
+                                PermissionOptionKind::AllowOnce
+                            } else {
+                                PermissionOptionKind::RejectOnce
+                            };
+                            let outcome = match option_of(&req, kind) {
+                                Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
+                                None => RequestPermissionOutcome::Cancelled,
+                            };
+                            responder.respond(RequestPermissionResponse::new(outcome))?;
                         }
                     }
                 };

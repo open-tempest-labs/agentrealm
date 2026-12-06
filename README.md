@@ -112,6 +112,18 @@ there is no dockerized Ollama) and mounts `${AGENTDRUIDS_DIR}/prompts` read-only
 > host loopback, so no change is needed. agentdruids' README has the full
 > recipe ("Ollama on Linux hosts").
 
+## Tools
+
+Elementals get native file and URL tools for the realm's `file:///` and
+`http(s)://` grants: `read_file`, `list_files`, `write_file`, `fetch_url`.
+Each call is checked against the shared rules (`docs/permissions.md`): the
+Elemental's grants ∩ the assumed druid's. A druid with no grants allows
+nothing. Files resolve only inside the node's provisioned mounts (see below).
+
+**Reads** run automatically. **Writes and URL fetches ask:** `chat` shows
+`⚠ write 120 bytes to file:///…: allow? [y/N]`, and editors get an ACP
+permission request. `run` denies them unless you pass `--approve`.
+
 ## Provisioning a realm on a node
 
 A node gets ready for a realm by **installing** it from the agentdruids
