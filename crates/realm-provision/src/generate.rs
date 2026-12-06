@@ -87,36 +87,46 @@ impl ServersFile {
 /// addresses) only work next to the druids deployment, so they're `central`;
 /// other URLs are reachable from `anywhere`.
 pub fn infer_locality(def: &ServerDef) -> Locality {
+    use std::net::IpAddr;
     let Some(url) = def.base_url.as_deref() else {
         return Locality::Central;
     };
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split(['/', ':'])
-        .next()
-        .unwrap_or("")
-        .trim_start_matches('[')
-        .to_ascii_lowercase();
-    let private_v4 = |h: &str| {
-        let o: Vec<u8> = h.split('.').filter_map(|p| p.parse().ok()).collect();
-        o.len() == 4
-            && (o[0] == 10
-                || o[0] == 127
-                || (o[0] == 172 && (16..=31).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 168))
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Locality::Central;
     };
-    let host_relative = host == "localhost"
-        || host == "::1"
-        || host.ends_with(".local")
-        || host == "host.docker.internal"
-        || !host.contains('.')
-        || private_v4(&host);
+    let host_relative = match parsed.host() {
+        None => true,
+        Some(url::Host::Ipv4(ip)) => is_local_ip(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => is_local_ip(IpAddr::V6(ip)),
+        Some(url::Host::Domain(name)) => {
+            let name = name.to_ascii_lowercase();
+            name == "localhost"
+                || name.ends_with(".localhost")
+                || name.ends_with(".local")
+                || name == "host.docker.internal"
+                // Single-label names: Docker/Compose service names.
+                || !name.contains('.')
+        }
+    };
     if host_relative {
         Locality::Central
     } else {
         Locality::Anywhere
+    }
+}
+
+/// Loopback, private, link-local and unique-local addresses only work next
+/// to the deployment that uses them.
+fn is_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || (first & 0xfe00) == 0xfc00 // unique local fc00::/7
+                || (first & 0xffc0) == 0xfe80 // link local fe80::/10
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_local_ip(v4.into()))
+        }
     }
 }
 
@@ -216,7 +226,11 @@ pub async fn generate(
             Some(l) => (l, false),
             None => (infer_locality(def), true),
         };
-        if let Some(auth) = &def.authentication
+        // Central servers are reached through the druids gateway and keep
+        // their credentials central (DESIGN §8.2); only servers the node
+        // connects to itself need node-held secrets.
+        if locality != Locality::Central
+            && let Some(auth) = &def.authentication
             && auth.kind != "none"
             && let Some(var) = &auth.env_var
         {
@@ -353,6 +367,10 @@ mod tests {
             "http://10.1.2.3/mcp",
             "http://192.168.1.5:80",
             "http://[::1]:8080",
+            "http://[fd12:3456::1]/mcp",
+            "http://[fe80::1]/mcp",
+            "http://172.16.0.5/mcp",
+            "http://api.localhost/mcp",
         ] {
             assert_eq!(
                 infer_locality(&def(Some(host_relative))),
@@ -365,6 +383,17 @@ mod tests {
             Locality::Central,
             "stdio runs on the druids host"
         );
+        for public in [
+            "http://[2001:4860:4860::8888]/mcp",
+            "http://8.8.8.8/mcp",
+            "https://172.32.0.1/mcp",
+        ] {
+            assert_eq!(
+                infer_locality(&def(Some(public))),
+                Locality::Anywhere,
+                "{public}"
+            );
+        }
     }
 
     #[test]
@@ -404,5 +433,114 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].container_path, "/app/data");
         assert_eq!(out[0].used_by, ["a", "b"]);
+    }
+
+    mod with_store {
+        use super::super::*;
+        use async_trait::async_trait;
+        use realm_core::model::*;
+        use realm_store::{RealmStore, Result};
+
+        struct Store;
+
+        fn elemental(slug: &str, model: Option<&str>, tools: &[&str]) -> ElementalDefinition {
+            ElementalDefinition {
+                id: uuid::Uuid::nil(),
+                slug: slug.into(),
+                name: slug.into(),
+                description: None,
+                status: "active".into(),
+                capabilities: serde_json::json!([]),
+                specialization: serde_json::json!({}),
+                personality: serde_json::json!({}),
+                mcp_tools: tools.iter().map(|t| t.to_string()).collect(),
+                tool_permissions: serde_json::json!({}),
+                llm_config: LlmConfig {
+                    provider: model.map(|_| "ollama".into()),
+                    model: model.map(Into::into),
+                    ..Default::default()
+                },
+                realm_access: RealmAccess {
+                    bound_realm_id: Some("r".into()),
+                    current_realm_id: None,
+                },
+                prompt_config: None,
+                resource_access: Some(ResourceAccess {
+                    allowed_locations: vec!["file:///app/data/report-*.csv".into()],
+                    ..Default::default()
+                }),
+                version: 1,
+            }
+        }
+
+        #[async_trait]
+        impl RealmStore for Store {
+            async fn realm(&self, slug: &str) -> Result<Option<Realm>> {
+                Ok(Some(Realm {
+                    id: uuid::Uuid::nil(),
+                    slug: slug.into(),
+                    name: slug.into(),
+                    description: None,
+                    realm_type: "collaborative".into(),
+                    status: "active".into(),
+                    configuration: serde_json::json!({}),
+                    prompt_layer: None,
+                    mcp_servers: vec!["gh".into(), "internal".into(), "ghost".into()],
+                }))
+            }
+            async fn elementals_for_realm(&self, _: &str) -> Result<Vec<ElementalDefinition>> {
+                Ok(vec![
+                    elemental("writer", Some("gemma4:31b"), &["gh:get_*", "internal:*"]),
+                    elemental("broken", None, &[]),
+                ])
+            }
+            async fn model_configuration(&self, _: &str) -> Result<Option<ModelConfiguration>> {
+                Ok(None)
+            }
+            async fn user_by_oidc(&self, _: &str, _: &str) -> Result<Option<UserRecord>> {
+                Ok(None)
+            }
+            async fn assumable_druids(&self, _: &UserRecord) -> Result<Vec<DruidDefinition>> {
+                Ok(vec![])
+            }
+            async fn ping(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn generation_keeps_central_credentials_central_and_reports_unknowns() {
+            let file: ServersFile = serde_json::from_value(serde_json::json!({
+                "servers": {
+                    "gh": { "transport": "sse", "baseUrl": "https://api.githubcopilot.com/mcp/",
+                            "authentication": { "type": "bearer", "envVar": "GH_TOKEN" } },
+                    "internal": { "transport": "http", "baseUrl": "http://druids-mcp:3003/mcp",
+                                  "authentication": { "type": "bearer", "envVar": "INTERNAL_TOKEN" } }
+                }
+            }))
+            .unwrap();
+            let m = generate(&Store, "r", Some(&file)).await.unwrap();
+
+            let secrets: Vec<_> = m.secrets.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(
+                secrets,
+                ["GH_TOKEN"],
+                "the central server's credential stays central"
+            );
+            let internal = m.mcp_servers.iter().find(|s| s.id == "internal").unwrap();
+            assert_eq!(internal.locality, Locality::Central);
+            assert!(
+                m.problems.iter().any(|p| p.contains("`ghost`")),
+                "{:?}",
+                m.problems
+            );
+            assert!(
+                m.problems.iter().any(|p| p.contains("`broken`")),
+                "{:?}",
+                m.problems
+            );
+            assert_eq!(m.models.len(), 1);
+            assert_eq!(m.paths[0].container_path, "/app/data");
+        }
     }
 }

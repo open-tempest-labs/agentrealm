@@ -24,6 +24,10 @@ pub enum ProvisionError {
     Blocked(Vec<String>),
     #[error("missing input (interactive or --answers):\n  - {}", .0.join("\n  - "))]
     MissingInput(Vec<String>),
+    #[error(
+        "the plan changed since it was shown (another reconciliation ran?); review it and retry"
+    )]
+    PlanChanged,
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("Ollama: {0}")]

@@ -111,6 +111,29 @@ impl Answers {
     }
 }
 
+/// Two container→host mappings conflict when their container paths are equal
+/// or nested but their host sources aren't the same subtree.
+pub fn mounts_conflict(a_path: &str, a_host: &str, b_path: &str, b_host: &str) -> bool {
+    let trim = |s: &str| s.trim_end_matches('/').to_owned();
+    let (a_path, a_host, b_path, b_host) = (trim(a_path), trim(a_host), trim(b_path), trim(b_host));
+    let nested = |parent: &str, child: &str| {
+        child
+            .strip_prefix(parent)
+            .filter(|rest| rest.starts_with('/'))
+            .map(str::to_owned)
+    };
+    if a_path == b_path {
+        return a_host != b_host;
+    }
+    if let Some(rest) = nested(&a_path, &b_path) {
+        return b_host != format!("{a_host}{rest}");
+    }
+    if let Some(rest) = nested(&b_path, &a_path) {
+        return a_host != format!("{b_host}{rest}");
+    }
+    false
+}
+
 /// True inside the agentrealm image (`AGENTREALM_IN_CONTAINER=1`) or any
 /// Docker container.
 pub fn running_in_container() -> bool {
@@ -164,10 +187,31 @@ impl Provisioner {
         &self.state
     }
 
+    /// `OLLAMA_API_KEY` from the environment, else from provisioned secrets,
+    /// as the runtime resolves it. Sent only to Ollama, never to MCP probes.
+    fn ollama_key(&self) -> Option<String> {
+        std::env::var("OLLAMA_API_KEY")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                self.state
+                    .load_secrets()
+                    .ok()?
+                    .remove("OLLAMA_API_KEY")
+                    .filter(|v| !v.is_empty())
+            })
+    }
+
+    fn ollama(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.ollama_key() {
+            Some(key) => req.bearer_auth(key),
+            None => req,
+        }
+    }
+
     async fn ollama_models(&self) -> std::result::Result<HashSet<String>, String> {
         let resp = self
-            .http
-            .get(format!("{}/api/tags", self.ollama_url))
+            .ollama(self.http.get(format!("{}/api/tags", self.ollama_url)))
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -208,8 +252,7 @@ impl Provisioner {
 
     async fn pull(&self, model: &str, progress: &mut dyn FnMut(String)) -> Result<()> {
         let mut resp = self
-            .http
-            .post(format!("{}/api/pull", self.ollama_url))
+            .ollama(self.http.post(format!("{}/api/pull", self.ollama_url)))
             .json(&serde_json::json!({ "model": model, "stream": true }))
             .send()
             .await?;
@@ -257,6 +300,14 @@ impl Provisioner {
         for (name, value) in &answers.secrets {
             crate::state::validate_secret(name, value)?;
         }
+        // The plan was made before taking the lock; another reconciliation
+        // may have changed what's applied or observable since. Re-plan under
+        // the lock and refuse a changed plan so the operator can review it.
+        let current = self.state.load_lock(&m.realm)?;
+        let fresh = plan::plan(m, current.as_ref(), &self.observe(m).await?);
+        if fresh.items != plan.items || fresh.lock_hash != plan.lock_hash {
+            return Err(ProvisionError::PlanChanged);
+        }
         let blocked: Vec<String> = plan
             .of(Class::Blocking)
             .map(|i| i.summary.clone())
@@ -283,22 +334,26 @@ impl Provisioner {
             .collect();
         let mut lock = self.state.load_lock(&m.realm)?.unwrap_or_default();
 
-        // Refuse conflicting mounts before changing anything.
+        // Refuse conflicting mounts before changing anything: the same or a
+        // nested container path must point into the same host subtree, or one
+        // realm's bind mount would shadow another's data.
         for p in &m.paths {
             let host = answers
                 .mounts
                 .get(&p.container_path)
                 .or(lock.mounts.get(&p.container_path));
-            if let Some(host) = host
-                && let Some(other) = others
-                    .iter()
-                    .find(|o| o.mounts.get(&p.container_path).is_some_and(|h| h != host))
-            {
-                return Err(ProvisionError::Conflict(format!(
-                    "{} is mapped to {} for realm `{}`, but to {host} here; a container path \
-                     can have only one host source (separate realms by path, e.g. /app/data/<realm>)",
-                    p.container_path, other.mounts[&p.container_path], other.realm
-                )));
+            let Some(host) = host else { continue };
+            for other in &others {
+                for (other_path, other_host) in &other.mounts {
+                    if mounts_conflict(&p.container_path, host, other_path, other_host) {
+                        return Err(ProvisionError::Conflict(format!(
+                            "{} → {host} here conflicts with {other_path} → {other_host} for realm \
+                             `{}`: overlapping container paths must map to the same host subtree \
+                             (separate realms by path, e.g. /app/data/<realm>)",
+                            p.container_path, other.realm
+                        )));
+                    }
+                }
             }
         }
 
@@ -383,9 +438,17 @@ impl Provisioner {
         if mounts.is_empty() {
             yaml.push_str("    volumes: []\n");
         } else {
+            // Long form: no ':' parsing. JSON strings are valid YAML
+            // double-quoted scalars; '$' is doubled so Compose doesn't
+            // interpolate it.
+            let quote = |v: &str| serde_json::to_string(&v.replace('$', "$$")).unwrap_or_default();
             yaml.push_str("    volumes:\n");
             for (container, host) in &mounts {
-                yaml.push_str(&format!("      - \"{host}:{container}\"\n"));
+                yaml.push_str(&format!(
+                    "      - type: bind\n        source: {}\n        target: {}\n",
+                    quote(host),
+                    quote(container)
+                ));
             }
         }
         let path = self.state.dir().join("compose.override.yml");
@@ -539,7 +602,7 @@ mod tests {
         let dir = state.dir().to_path_buf();
         let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
         let m = manifest(true);
-        let plan1 = plan::plan(&m, None, &obs());
+        let plan1 = p.plan(&m).await.unwrap().0;
         let mut quiet = |_: String| {};
 
         let err = p
@@ -566,13 +629,18 @@ mod tests {
             Some("s3cret")
         );
         let compose = std::fs::read_to_string(dir.join("compose.override.yml")).unwrap();
-        assert!(compose.contains(&format!("\"{}:/app/data\"", dir.display())));
+        assert!(compose.contains("      - type: bind\n"), "{compose}");
+        assert!(
+            compose.contains(&format!("source: \"{}\"", dir.display())),
+            "{compose}"
+        );
+        assert!(compose.contains("target: \"/app/data\""), "{compose}");
 
         // The deployment drops the mount: upgrade plans a removal and applies it.
         let m2 = manifest(false);
         let mut o = obs();
         o.secrets_present.insert("AGENTREALM_TEST_TOKEN_XYZ".into());
-        let plan2 = plan::plan(&m2, Some(&lock), &o);
+        let plan2 = p.plan(&m2).await.unwrap().0;
         assert!(plan2.drifted());
         assert!(plan2.has(Class::Removal));
         let lock2 = p
@@ -580,7 +648,7 @@ mod tests {
             .await
             .unwrap();
         assert!(lock2.mounts.is_empty());
-        assert!(plan::plan(&m2, Some(&lock2), &o).is_satisfied());
+        assert!(p.plan(&m2).await.unwrap().0.is_satisfied());
 
         let checks = p.verify(&m2, &lock2).await.unwrap();
         assert!(
@@ -597,7 +665,7 @@ mod tests {
         let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
         let mut m = manifest(false);
         m.permission_rules_version = 99;
-        let plan = plan::plan(&m, None, &obs());
+        let plan = p.plan(&m).await.unwrap().0;
         let err = p
             .apply(&m, &plan, &Answers::default(), &mut |_| {})
             .await
@@ -623,14 +691,13 @@ mod tests {
         // Two realms both require the same secret.
         for realm in ["a", "b"] {
             let m = with_realm(manifest(false), realm);
-            let plan = plan::plan(&m, None, &obs());
+            let plan = p.plan(&m).await.unwrap().0;
             p.apply(&m, &plan, &answers, &mut quiet).await.unwrap();
         }
         // Realm `a` stops requiring it.
         let mut m = with_realm(manifest(false), "a");
         m.secrets.clear();
-        let lock = p.state().load_lock("a").unwrap();
-        let plan = plan::plan(&m, lock.as_ref(), &obs());
+        let plan = p.plan(&m).await.unwrap().0;
         assert!(plan.has(Class::Removal));
         let lock = p
             .apply(&m, &plan, &Answers::default(), &mut quiet)
@@ -665,7 +732,7 @@ mod tests {
         let ma = with_realm(manifest(true), "a");
         p.apply(
             &ma,
-            &plan::plan(&ma, None, &obs()),
+            &p.plan(&ma).await.unwrap().0,
             &answer("/srv/a"),
             &mut quiet,
         )
@@ -675,7 +742,7 @@ mod tests {
         let err = p
             .apply(
                 &mb,
-                &plan::plan(&mb, None, &obs()),
+                &p.plan(&mb).await.unwrap().0,
                 &answer("/srv/b"),
                 &mut quiet,
             )
@@ -692,7 +759,7 @@ mod tests {
         // The same source is fine.
         p.apply(
             &mb,
-            &plan::plan(&mb, None, &obs()),
+            &p.plan(&mb).await.unwrap().0,
             &answer("/srv/a"),
             &mut quiet,
         )
@@ -707,7 +774,7 @@ mod tests {
         let dir = state.dir().to_path_buf();
         let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
         let m = manifest(false);
-        let plan = plan::plan(&m, None, &obs());
+        let plan = p.plan(&m).await.unwrap().0;
         let mut answers = Answers::default();
         answers
             .secrets
@@ -730,11 +797,133 @@ mod tests {
             .secrets
             .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "a\nEVIL=1".into());
         let err = p
-            .apply(&m, &plan::plan(&m, None, &obs()), &answers, &mut |_| {})
+            .apply(&m, &p.plan(&m).await.unwrap().0, &answers, &mut |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ProvisionError::Answers(_)), "{err}");
         assert!(!p.state().secrets_path().exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nested_or_equal_mounts_must_share_a_host_subtree() {
+        // Same path: same source only.
+        assert!(!mounts_conflict(
+            "/app/data",
+            "/srv/a",
+            "/app/data",
+            "/srv/a/"
+        ));
+        assert!(mounts_conflict(
+            "/app/data",
+            "/srv/a",
+            "/app/data",
+            "/srv/b"
+        ));
+        // Nested: the child must be the matching subdirectory of the parent's source.
+        assert!(mounts_conflict(
+            "/app/data",
+            "/srv/a",
+            "/app/data/reports",
+            "/srv/b"
+        ));
+        assert!(mounts_conflict(
+            "/app/data/reports",
+            "/srv/b",
+            "/app/data",
+            "/srv/a"
+        ));
+        assert!(!mounts_conflict(
+            "/app/data",
+            "/srv/a",
+            "/app/data/reports",
+            "/srv/a/reports"
+        ));
+        // Siblings and prefix look-alikes don't overlap.
+        assert!(!mounts_conflict(
+            "/app/data",
+            "/srv/a",
+            "/app/database",
+            "/srv/b"
+        ));
+        assert!(!mounts_conflict("/app/a", "/srv/a", "/app/b", "/srv/b"));
+    }
+
+    #[test]
+    fn compose_override_escapes_awkward_host_paths() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let mut lock = Lock {
+            realm: "r".into(),
+            ..Default::default()
+        };
+        lock.mounts
+            .insert("/app/data".into(), "/srv/a \"q\":c$HOME\\x".into());
+        p.state().save_lock(&lock).unwrap();
+        p.write_compose_override().unwrap();
+        let yaml = std::fs::read_to_string(dir.join("compose.override.yml")).unwrap();
+        assert!(
+            yaml.contains(r#"source: "/srv/a \"q\":c$$HOME\\x""#),
+            "quotes and backslashes escaped, $ doubled, ':' harmless in long form:\n{yaml}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_went_stale_is_refused() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let m = manifest(false);
+        let stale = p.plan(&m).await.unwrap().0;
+        // Another reconciliation provides the secret in the meantime.
+        let mut up = BTreeMap::new();
+        up.insert("AGENTREALM_TEST_TOKEN_XYZ".to_owned(), Some("x".to_owned()));
+        p.state().update_secrets(&up).unwrap();
+        let mut answers = Answers::default();
+        answers
+            .secrets
+            .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "y".into());
+        let err = p
+            .apply(&m, &stale, &answers, &mut |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProvisionError::PlanChanged), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ollama_requests_carry_the_provisioned_key_but_other_requests_do_not() {
+        if std::env::var_os("OLLAMA_API_KEY").is_some() {
+            return; // the environment would take precedence over the file
+        }
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let auth = |req: reqwest::RequestBuilder| {
+            req.build()
+                .unwrap()
+                .headers()
+                .get("authorization")
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        assert_eq!(
+            auth(p.ollama(p.http.get("http://127.0.0.1:1/api/tags"))),
+            None
+        );
+        let mut up = BTreeMap::new();
+        up.insert("OLLAMA_API_KEY".to_owned(), Some("k1".to_owned()));
+        p.state().update_secrets(&up).unwrap();
+        assert_eq!(
+            auth(p.ollama(p.http.get("http://127.0.0.1:1/api/tags"))).as_deref(),
+            Some("Bearer k1")
+        );
+        assert_eq!(
+            auth(p.http.get("https://mcp.example.com/")),
+            None,
+            "MCP probes unaffected"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

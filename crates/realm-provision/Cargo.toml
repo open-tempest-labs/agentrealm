@@ -11,6 +11,7 @@ realm-core.workspace = true
 realm-store.workspace = true
 realm-policy.workspace = true
 reqwest.workspace = true
+url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
