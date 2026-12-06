@@ -9,7 +9,33 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use crate::{ProvisionError, Result};
+
+/// Held while a process reconciles; released on drop.
+pub struct NodeLock {
+    _file: std::fs::File,
+}
+
+/// Secret names are environment-variable names; values are single lines
+/// (the secrets file is line-based).
+pub fn validate_secret(name: &str, value: &str) -> Result<()> {
+    let valid_name = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_name {
+        return Err(ProvisionError::Answers(format!(
+            "invalid secret name `{name}` (use letters, digits and '_')"
+        )));
+    }
+    if value.contains(['\n', '\r']) {
+        return Err(ProvisionError::Answers(format!(
+            "secret `{name}` contains a line break; secrets must be single-line"
+        )));
+    }
+    Ok(())
+}
 
 /// What `install`/`upgrade` applied for one realm. `upgrade` plans against it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -54,6 +80,21 @@ impl NodeState {
 
     fn lock_path(&self, realm: &str) -> PathBuf {
         self.dir.join("realms").join(realm).join("lock.json")
+    }
+
+    /// Exclusive, node-wide lock for reconciliation: serializes concurrent
+    /// `install`/`upgrade` runs across processes (secrets read-merge-write,
+    /// lock files, compose override). Blocks until available.
+    pub fn lock_node(&self) -> Result<NodeLock> {
+        std::fs::create_dir_all(&self.dir)?;
+        restrict(&self.dir, 0o700)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(".reconcile.lock"))?;
+        file.lock()?;
+        Ok(NodeLock { _file: file })
     }
 
     pub fn secrets_path(&self) -> PathBuf {
@@ -105,6 +146,9 @@ impl NodeState {
 
     /// Merge `updates` into the secrets file; `None` values remove a secret.
     pub fn update_secrets(&self, updates: &BTreeMap<String, Option<String>>) -> Result<()> {
+        for (k, v) in updates {
+            validate_secret(k, v.as_deref().unwrap_or(""))?;
+        }
         if updates.is_empty() {
             return Ok(());
         }
@@ -135,7 +179,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         std::fs::create_dir_all(dir)?;
         restrict(dir, 0o700)?;
     }
-    let tmp = path.with_extension("tmp");
+    // Unique per process: concurrent writers never share a temp file.
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     restrict(&tmp, 0o600)?;
     std::fs::rename(&tmp, path)?;
@@ -212,6 +257,42 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+        let _ = std::fs::remove_dir_all(state.dir());
+    }
+
+    #[test]
+    fn secrets_must_be_single_line_env_names() {
+        let state = temp_state();
+        for (name, value) in [
+            ("A", "line1\nline2"),
+            ("A", "x\r"),
+            ("1A", "x"),
+            ("A-B", "x"),
+            ("", "x"),
+        ] {
+            let mut up = BTreeMap::new();
+            up.insert(name.to_owned(), Some(value.to_owned()));
+            assert!(
+                state.update_secrets(&up).is_err(),
+                "{name:?}={value:?} should be rejected"
+            );
+        }
+        assert!(
+            !state.secrets_path().exists(),
+            "nothing written on rejection"
+        );
+        let _ = std::fs::remove_dir_all(state.dir());
+    }
+
+    #[test]
+    fn node_lock_is_exclusive() {
+        let state = temp_state();
+        let guard = state.lock_node().unwrap();
+        let path = state.dir().join(".reconcile.lock");
+        let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(other.try_lock().is_err(), "a second holder must wait");
+        drop(guard);
+        assert!(other.try_lock().is_ok(), "released on drop");
         let _ = std::fs::remove_dir_all(state.dir());
     }
 }

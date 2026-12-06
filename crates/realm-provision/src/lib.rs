@@ -24,6 +24,8 @@ pub enum ProvisionError {
     Blocked(Vec<String>),
     #[error("missing input (interactive or --answers):\n  - {}", .0.join("\n  - "))]
     MissingInput(Vec<String>),
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("Ollama: {0}")]
     Ollama(String),
     #[error("answers file: {0}")]

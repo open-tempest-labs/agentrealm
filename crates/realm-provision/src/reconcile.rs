@@ -38,14 +38,34 @@ pub struct Answers {
 impl Answers {
     pub fn from_file(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)?;
-        toml::from_str(&text).map_err(|e| ProvisionError::Answers(e.to_string()))
+        let answers: Answers =
+            toml::from_str(&text).map_err(|e| ProvisionError::Answers(e.to_string()))?;
+        Ok(answers.normalized())
+    }
+
+    /// Blank values are not answers: drop them (and trim paths/URLs).
+    pub fn normalized(mut self) -> Self {
+        self.secrets.retain(|_, v| !v.trim().is_empty());
+        for map in [&mut self.mounts, &mut self.endpoints] {
+            map.retain(|_, v| !v.trim().is_empty());
+            for v in map.values_mut() {
+                *v = v.trim().to_owned();
+            }
+        }
+        self
+    }
+
+    /// True when nothing was supplied.
+    pub fn is_empty(&self) -> bool {
+        self.secrets.is_empty() && self.mounts.is_empty() && self.endpoints.is_empty()
     }
 
     fn answers(&self, action: &Action) -> bool {
+        let given = |v: Option<&String>| v.is_some_and(|v| !v.trim().is_empty());
         match action {
-            Action::ProvideSecret { name, .. } => self.secrets.contains_key(name),
-            Action::MapMount { container_path } => self.mounts.contains_key(container_path),
-            Action::ProvideEndpoint { server } => self.endpoints.contains_key(server),
+            Action::ProvideSecret { name, .. } => given(self.secrets.get(name)),
+            Action::MapMount { container_path } => given(self.mounts.get(container_path)),
+            Action::ProvideEndpoint { server } => given(self.endpoints.get(server)),
             _ => true,
         }
     }
@@ -89,6 +109,13 @@ impl Answers {
         }
         Ok(())
     }
+}
+
+/// True inside the agentrealm image (`AGENTREALM_IN_CONTAINER=1`) or any
+/// Docker container.
+pub fn running_in_container() -> bool {
+    std::env::var("AGENTREALM_IN_CONTAINER").is_ok_and(|v| v == "1")
+        || Path::new("/.dockerenv").exists()
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,10 +248,15 @@ impl Provisioner {
         &self,
         m: &RealmManifest,
         plan: &Plan,
-        previous: Option<&Lock>,
         answers: &Answers,
         progress: &mut dyn FnMut(String),
     ) -> Result<Lock> {
+        // One reconciler at a time on this node, across processes.
+        let _guard = self.state.lock_node()?;
+        let answers = answers.clone().normalized();
+        for (name, value) in &answers.secrets {
+            crate::state::validate_secret(name, value)?;
+        }
         let blocked: Vec<String> = plan
             .of(Class::Blocking)
             .map(|i| i.summary.clone())
@@ -241,6 +273,35 @@ impl Provisioner {
             return Err(ProvisionError::MissingInput(missing));
         }
 
+        // Other realms' applied state, read under the node lock.
+        let others: Vec<Lock> = self
+            .state
+            .locked_realms()
+            .into_iter()
+            .filter(|r| r != &m.realm)
+            .filter_map(|r| self.state.load_lock(&r).ok().flatten())
+            .collect();
+        let mut lock = self.state.load_lock(&m.realm)?.unwrap_or_default();
+
+        // Refuse conflicting mounts before changing anything.
+        for p in &m.paths {
+            let host = answers
+                .mounts
+                .get(&p.container_path)
+                .or(lock.mounts.get(&p.container_path));
+            if let Some(host) = host
+                && let Some(other) = others
+                    .iter()
+                    .find(|o| o.mounts.get(&p.container_path).is_some_and(|h| h != host))
+            {
+                return Err(ProvisionError::Conflict(format!(
+                    "{} is mapped to {} for realm `{}`, but to {host} here; a container path \
+                     can have only one host source (separate realms by path, e.g. /app/data/<realm>)",
+                    p.container_path, other.mounts[&p.container_path], other.realm
+                )));
+            }
+        }
+
         for item in plan.of(Class::Automatic) {
             if let Action::PullModel { model } = &item.action {
                 progress(format!("pulling {model}…"));
@@ -253,12 +314,19 @@ impl Provisioner {
             .iter()
             .map(|(k, v)| (k.clone(), Some(v.clone())))
             .collect();
-        let mut lock = previous.cloned().unwrap_or_default();
         for item in plan.of(Class::Removal) {
             match &item.action {
                 Action::RemoveSecret { name } => {
-                    secret_updates.insert(name.clone(), None);
                     lock.secrets.remove(name);
+                    // Secrets are node-wide: keep the value while another
+                    // realm still requires it.
+                    if others.iter().any(|o| o.secrets.contains(name)) {
+                        progress(format!(
+                            "keeping secret {name}: still required by another realm"
+                        ));
+                    } else {
+                        secret_updates.insert(name.clone(), None);
+                    }
                 }
                 Action::RemoveMount { container_path } => {
                     lock.mounts.remove(container_path);
@@ -368,8 +436,18 @@ impl Provisioner {
             );
         }
 
+        // Inside a container the host source isn't visible; check that the
+        // container path is there (i.e. the compose override was applied).
+        let in_container = running_in_container();
         for p in &m.paths {
             match lock.mounts.get(&p.container_path) {
+                Some(host) if in_container => check(
+                    Path::new(&p.container_path).is_dir(),
+                    format!(
+                        "{} mounted in this container (source {host}; apply compose.override.yml)",
+                        p.container_path
+                    ),
+                ),
                 Some(host) => check(
                     Path::new(host).is_dir(),
                     format!("{} → {host} exists", p.container_path),
@@ -441,6 +519,7 @@ mod tests {
             } else {
                 vec![]
             },
+            problems: vec![],
             warnings: vec![],
         }
     }
@@ -464,7 +543,7 @@ mod tests {
         let mut quiet = |_: String| {};
 
         let err = p
-            .apply(&m, &plan1, None, &Answers::default(), &mut quiet)
+            .apply(&m, &plan1, &Answers::default(), &mut quiet)
             .await
             .unwrap_err();
         assert!(matches!(err, ProvisionError::MissingInput(ref v) if v.len() == 2));
@@ -476,10 +555,7 @@ mod tests {
         answers
             .mounts
             .insert("/app/data".into(), dir.to_string_lossy().into());
-        let lock = p
-            .apply(&m, &plan1, None, &answers, &mut quiet)
-            .await
-            .unwrap();
+        let lock = p.apply(&m, &plan1, &answers, &mut quiet).await.unwrap();
         assert_eq!(lock.manifest_hash, m.content_hash());
         assert_eq!(
             p.state()
@@ -500,7 +576,7 @@ mod tests {
         assert!(plan2.drifted());
         assert!(plan2.has(Class::Removal));
         let lock2 = p
-            .apply(&m2, &plan2, Some(&lock), &Answers::default(), &mut quiet)
+            .apply(&m2, &plan2, &Answers::default(), &mut quiet)
             .await
             .unwrap();
         assert!(lock2.mounts.is_empty());
@@ -523,10 +599,143 @@ mod tests {
         m.permission_rules_version = 99;
         let plan = plan::plan(&m, None, &obs());
         let err = p
-            .apply(&m, &plan, None, &Answers::default(), &mut |_| {})
+            .apply(&m, &plan, &Answers::default(), &mut |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ProvisionError::Blocked(_)));
+    }
+
+    fn with_realm(mut m: RealmManifest, realm: &str) -> RealmManifest {
+        m.realm = realm.into();
+        m
+    }
+
+    #[tokio::test]
+    async fn a_secret_still_required_by_another_realm_is_kept() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let mut answers = Answers::default();
+        answers
+            .secrets
+            .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "shared".into());
+        let mut quiet = |_: String| {};
+        // Two realms both require the same secret.
+        for realm in ["a", "b"] {
+            let m = with_realm(manifest(false), realm);
+            let plan = plan::plan(&m, None, &obs());
+            p.apply(&m, &plan, &answers, &mut quiet).await.unwrap();
+        }
+        // Realm `a` stops requiring it.
+        let mut m = with_realm(manifest(false), "a");
+        m.secrets.clear();
+        let lock = p.state().load_lock("a").unwrap();
+        let plan = plan::plan(&m, lock.as_ref(), &obs());
+        assert!(plan.has(Class::Removal));
+        let lock = p
+            .apply(&m, &plan, &Answers::default(), &mut quiet)
+            .await
+            .unwrap();
+        assert!(lock.secrets.is_empty(), "realm `a` no longer references it");
+        assert_eq!(
+            p.state()
+                .load_secrets()
+                .unwrap()
+                .get("AGENTREALM_TEST_TOKEN_XYZ")
+                .map(String::as_str),
+            Some("shared"),
+            "the value stays while realm `b` requires it"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn conflicting_mounts_are_refused_before_changes() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let mut quiet = |_: String| {};
+        let answer = |host: &str| {
+            let mut a = Answers::default();
+            a.secrets
+                .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "t".into());
+            a.mounts.insert("/app/data".into(), host.into());
+            a
+        };
+        let ma = with_realm(manifest(true), "a");
+        p.apply(
+            &ma,
+            &plan::plan(&ma, None, &obs()),
+            &answer("/srv/a"),
+            &mut quiet,
+        )
+        .await
+        .unwrap();
+        let mb = with_realm(manifest(true), "b");
+        let err = p
+            .apply(
+                &mb,
+                &plan::plan(&mb, None, &obs()),
+                &answer("/srv/b"),
+                &mut quiet,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProvisionError::Conflict(ref m) if m.contains("/srv/a")),
+            "{err}"
+        );
+        assert!(
+            p.state().load_lock("b").unwrap().is_none(),
+            "nothing applied"
+        );
+        // The same source is fine.
+        p.apply(
+            &mb,
+            &plan::plan(&mb, None, &obs()),
+            &answer("/srv/a"),
+            &mut quiet,
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn blank_answers_are_unanswered_and_refused_before_changes() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let m = manifest(false);
+        let plan = plan::plan(&m, None, &obs());
+        let mut answers = Answers::default();
+        answers
+            .secrets
+            .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "   ".into());
+        let err = p.apply(&m, &plan, &answers, &mut |_| {}).await.unwrap_err();
+        assert!(matches!(err, ProvisionError::MissingInput(_)), "{err}");
+        assert!(p.state().load_lock("r").unwrap().is_none());
+        assert!(Answers::default().normalized().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn multiline_secret_answers_are_rejected() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let m = manifest(false);
+        let mut answers = Answers::default();
+        answers
+            .secrets
+            .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "a\nEVIL=1".into());
+        let err = p
+            .apply(&m, &plan::plan(&m, None, &obs()), &answers, &mut |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProvisionError::Answers(_)), "{err}");
+        assert!(!p.state().secrets_path().exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

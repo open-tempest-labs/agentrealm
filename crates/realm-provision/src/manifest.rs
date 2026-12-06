@@ -27,6 +27,11 @@ pub struct RealmManifest {
     pub secrets: Vec<SecretRequirement>,
     /// Container paths referenced by `file:///` grants (DESIGN §8.4).
     pub paths: Vec<PathRequirement>,
+    /// Requirements that could not be determined. Each one **blocks**
+    /// provisioning: treating unknown requirements as absent would let an
+    /// upgrade remove credentials or report a realm healthy when it isn't.
+    #[serde(default)]
+    pub problems: Vec<String>,
     /// Things worth an operator's attention that don't block provisioning.
     pub warnings: Vec<String>,
 }
@@ -148,6 +153,7 @@ mod tests {
             }],
             secrets: vec![],
             paths: vec![],
+            problems: vec![],
             warnings: vec![],
         }
     }

@@ -122,6 +122,11 @@ pub fn plan(m: &RealmManifest, lock: Option<&Lock>, obs: &Observation) -> Plan {
     };
     let mut items = Vec::new();
 
+    // Blocking: requirements that could not be determined.
+    for problem in &m.problems {
+        items.push(item(Class::Blocking, Action::None, problem.clone()));
+    }
+
     // Blocking: rules and software versions.
     if !obs.supported_rules.contains(&m.permission_rules_version) {
         items.push(item(
@@ -372,6 +377,7 @@ mod tests {
                 container_path: "/app/data".into(),
                 used_by: vec!["e".into()],
             }],
+            problems: vec![],
             warnings: vec![],
         }
     }
@@ -476,6 +482,28 @@ mod tests {
         m.min_agentrealm_version = Some("0.2.0".into());
         let p = plan(&m, None, &obs(&["gemma4:31b"], &["GITHUB_TOKEN"]));
         assert_eq!(p.of(Class::Blocking).count(), 2);
+    }
+
+    #[test]
+    fn unresolved_requirements_block_instead_of_becoming_removals() {
+        let m = manifest();
+        let mut lock = Lock {
+            realm: "r".into(),
+            manifest_hash: m.content_hash(),
+            ..Default::default()
+        };
+        lock.secrets.insert("GITHUB_TOKEN".into());
+        // The servers file went missing, so the server's definition is unknown.
+        let mut m2 = m.clone();
+        m2.mcp_servers.clear();
+        m2.secrets.clear();
+        m2.problems
+            .push("MCP server `github` is bound to the realm but not defined".into());
+        let p = plan(&m2, Some(&lock), &obs(&["gemma4:31b"], &["GITHUB_TOKEN"]));
+        assert!(
+            p.has(Class::Blocking),
+            "unknown requirements block the plan"
+        );
     }
 
     #[test]

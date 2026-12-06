@@ -125,16 +125,14 @@ pub fn infer_locality(def: &ServerDef) -> Locality {
 pub fn grant_mount_path(grant: &str) -> Option<String> {
     let path = grant.strip_prefix("file://")?;
     let literal_end = path.find(['*', '?']).unwrap_or(path.len());
+    // The directory is everything before the last '/' of the literal part:
+    // a wildcard may sit mid-segment (`report-*.csv`), and an exact grant
+    // names a file.
     let literal = &path[..literal_end];
-    let dir = if literal_end < path.len() {
-        literal.trim_end_matches('/').to_owned()
-    } else {
-        match literal.rfind('/') {
-            Some(0) | None => "/".to_owned(),
-            Some(i) => literal[..i].to_owned(),
-        }
+    let dir = match literal.rfind('/') {
+        Some(0) | None => "/".to_owned(),
+        Some(i) => literal[..i].to_owned(),
     };
-    let dir = if dir.is_empty() { "/".to_owned() } else { dir };
     Some(dir)
 }
 
@@ -175,6 +173,7 @@ pub async fn generate(
         .await
         .map_err(store_err)?;
     let mut warnings = Vec::new();
+    let mut problems = Vec::new();
 
     // MCP servers bound to the realm (DB first, config fallback, as agentdruids).
     let empty = ServersFile::default();
@@ -186,11 +185,11 @@ pub async fn generate(
         bound = binding.servers.clone();
     }
     if !bound.is_empty() && servers_file.is_none() {
-        warnings.push(
-            "realm has MCP servers bound but no mcp_servers_file is configured; \
-             their requirements are unknown"
-                .into(),
-        );
+        problems.push(format!(
+            "realm binds MCP servers ({}) but no mcp_servers_file is configured, so their \
+             requirements are unknown",
+            bound.join(", ")
+        ));
     }
 
     let mut secrets: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
@@ -207,7 +206,9 @@ pub async fn generate(
             .collect();
         let Some(def) = file.servers.get(id) else {
             if servers_file.is_some() {
-                warnings.push(format!("MCP server `{id}` is bound but not defined"));
+                problems.push(format!(
+                    "MCP server `{id}` is bound to the realm but not defined in mcp_servers_file"
+                ));
             }
             continue;
         };
@@ -261,7 +262,10 @@ pub async fn generate(
                         .insert(e.slug.clone());
                 }
             }
-            None => warnings.push(format!("Elemental `{}` has no resolvable model", e.slug)),
+            None => problems.push(format!(
+                "Elemental `{}` has no resolvable model (llmConfig provider/model or modelConfigId)",
+                e.slug
+            )),
         }
 
         for entry in &e.mcp_tools {
@@ -316,6 +320,7 @@ pub async fn generate(
             })
             .collect(),
         paths: collapse_nested(paths),
+        problems,
         warnings,
     })
 }
@@ -377,6 +382,12 @@ mod tests {
             grant_mount_path("file:///app/data/report.csv").as_deref(),
             Some("/app/data")
         );
+        assert_eq!(
+            grant_mount_path("file:///app/data/report-*.csv").as_deref(),
+            Some("/app/data"),
+            "a wildcard mid-segment trims back to the directory"
+        );
+        assert_eq!(grant_mount_path("file:///*.txt").as_deref(), Some("/"));
         assert_eq!(grant_mount_path("https://api.example.com/**"), None);
     }
 

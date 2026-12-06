@@ -108,26 +108,29 @@ pub async fn reconcile(
     if plan.has(Class::Blocking) {
         bail!("cannot proceed until the blocking items above are resolved");
     }
-    if plan.is_satisfied() {
-        println!("\nNothing to do.");
-        return verify(&p, &m).await;
-    }
-
     let mut answers = match &opts.answers {
         Some(path) => {
             Answers::from_file(path).with_context(|| format!("reading {}", path.display()))?
         }
         None => Answers::default(),
     };
+    // Explicit answers are always applied, e.g. to correct a mount path or an
+    // endpoint on an otherwise satisfied realm.
+    if plan.is_satisfied() && answers.is_empty() {
+        println!("\nNothing to do.");
+        return verify(&p, &m).await;
+    }
+
     let interactive = std::io::stdin().is_terminal();
     if plan.has(Class::NeedsInput) && interactive {
         println!("\nInputs needed:");
         answers.gather_interactively(&plan)?;
     }
-    let changes = plan.has(Class::Automatic) || plan.has(Class::Removal);
-    if changes && !opts.yes {
+    // Every apply writes node state (secrets, lock, mounts): confirm, or
+    // require --yes when there's no terminal to ask.
+    if !opts.yes {
         if !interactive {
-            bail!("refusing to apply changes non-interactively without --yes");
+            bail!("refusing to apply non-interactively without --yes");
         }
         if !confirm("\nApply the plan above?")? {
             bail!("aborted");
@@ -135,9 +138,7 @@ pub async fn reconcile(
     }
 
     let mut progress = |msg: String| println!("  {msg}");
-    let lock = p
-        .apply(&m, &plan, lock.as_ref(), &answers, &mut progress)
-        .await?;
+    let lock = p.apply(&m, &plan, &answers, &mut progress).await?;
     println!(
         "\nApplied {} (lock: {})",
         short(&lock.manifest_hash),
@@ -192,7 +193,27 @@ pub async fn status(config: &RealmConfig, realm: Option<String>) -> anyhow::Resu
         } else if plan.drifted() || plan.has(Class::Automatic) || plan.has(Class::Removal) {
             "upgrade available (`agentrealm upgrade --plan`)"
         } else {
-            "up to date"
+            // An unchanged lock is not evidence of health: check the applied
+            // state (mounts, endpoints, models, secrets) too.
+            let failed: Vec<String> = match p.state().load_lock(&r)? {
+                Some(lock) => p
+                    .verify(&m, &lock)
+                    .await?
+                    .into_iter()
+                    .filter(|c| !c.ok)
+                    .map(|c| c.summary)
+                    .collect(),
+                None => vec![],
+            };
+            if failed.is_empty() {
+                "up to date"
+            } else {
+                println!("{r}: degraded: verification failed:");
+                for f in failed {
+                    println!("  - {f}");
+                }
+                continue;
+            }
         };
         println!("{r}: {state}");
     }
