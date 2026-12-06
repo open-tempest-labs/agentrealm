@@ -5,6 +5,7 @@ members = [
     "crates/realm-store",
     "crates/realm-auth",
     "crates/realm-policy",
+    "crates/realm-provision",
     "crates/realm-runtime",
     "crates/realm-mcp",
     "crates/realm-a2a",
@@ -25,6 +26,7 @@ realm-core = { path = "crates/realm-core" }
 realm-store = { path = "crates/realm-store" }
 realm-auth = { path = "crates/realm-auth" }
 realm-policy = { path = "crates/realm-policy" }
+realm-provision = { path = "crates/realm-provision" }
 realm-runtime = { path = "crates/realm-runtime" }
 realm-mcp = { path = "crates/realm-mcp" }
 realm-a2a = { path = "crates/realm-a2a" }
@@ -50,6 +52,9 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 regex = "1"
 url = "2"
+sha2 = "0.10"
+rpassword = "7"
+toml = "0.8"
 futures = "0.3"
 async-trait = "0.1"
 axum = "0.8"

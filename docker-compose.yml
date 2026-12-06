@@ -32,6 +32,10 @@ services:
       AGENTREALM_AUTH__ISSUER: ${AGENTREALM_AUTH__ISSUER:-http://localhost:5556/dex}
       AGENTREALM_AUTH__INTERNAL_ISSUER: ${AGENTREALM_AUTH__INTERNAL_ISSUER:-http://${DRUIDS_HOST:-host.docker.internal}:5556/dex}
       AGENTREALM_AUTH__CREDENTIALS_PATH: /var/lib/agentrealm/credentials.json
+      # Node state: provisioning lock files, secrets, compose override (DESIGN §8.5).
+      AGENTREALM_STATE_DIR: /var/lib/agentrealm
+      # MCP server definitions, read when generating realm manifests (until #137/#138).
+      AGENTREALM_MCP_SERVERS_FILE: /druids/config/mcp-servers.json
       # Native Ollama on this node's host.
       AGENTREALM_PROVIDERS__OLLAMA_URL: ${AGENTREALM_PROVIDERS__OLLAMA_URL:-http://host.docker.internal:11434}
       AGENTREALM_PROMPTS_DIR: /prompts
@@ -43,12 +47,13 @@ services:
     volumes:
       # Global and agent-type prompt layers (interim until agentdruids#138).
       - ${AGENTDRUIDS_DIR:-../agentdruids-dev}/prompts:/prompts:ro
-      # Cached device-code login (`docker compose run --rm agentrealm login`).
-      - agentrealm-auth:/var/lib/agentrealm
+      - ${AGENTDRUIDS_DIR:-../agentdruids-dev}/config/mcp-servers.json:/druids/config/mcp-servers.json:ro
+      # Node state: device-code login, provisioning locks and secrets.
+      - agentrealm-state:/var/lib/agentrealm
     ports:
       # Loopback only by default; set AGENTREALM_BIND_ADDR=0.0.0.0 to let
       # other machines (e.g. the engine) reach this node.
       - "${AGENTREALM_BIND_ADDR:-127.0.0.1}:${AGENTREALM_PORT:-7700}:7700"
 
 volumes:
-  agentrealm-auth:
+  agentrealm-state:

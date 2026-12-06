@@ -6,6 +6,10 @@ node_id = "agentrealm-local"
 realms = ["launch-visibility"]
 # agentdruids prompts/ directory (global + agent-type prompt layers).
 prompts_dir = "../agentdruids-dev/prompts"
+# Node state (provisioning locks, secrets). Default: ~/.local/share/agentrealm
+# state_dir = "/var/lib/agentrealm"
+# agentdruids MCP server definitions, read by install/upgrade (until #137/#138).
+mcp_servers_file = "../agentdruids-dev/config/mcp-servers.json"
 
 [http]
 bind = "0.0.0.0:7700"

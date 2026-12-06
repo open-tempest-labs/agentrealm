@@ -112,6 +112,46 @@ there is no dockerized Ollama) and mounts `${AGENTDRUIDS_DIR}/prompts` read-only
 > host loopback, so no change is needed. agentdruids' README has the full
 > recipe ("Ollama on Linux hosts").
 
+## Provisioning a realm on a node
+
+A node gets ready for a realm by **installing** it from the agentdruids
+deployment (DESIGN §8.5). The requirements manifest is generated from the
+realm's definitions: models, MCP servers (with locality), secrets, and the
+container paths behind `file:///` grants.
+
+```bash
+$AR status                                  # per realm: not installed / up to date / upgrade available / degraded
+$AR upgrade launch-visibility --plan        # dry run: the classified plan
+$AR install launch-visibility               # plan → gather → apply → verify
+$AR upgrade launch-visibility               # after the deployment changes; shows the plan first
+$AR install launch-visibility --yes --answers answers.toml   # headless
+```
+
+- **Plan classes:**
+  - *automatic*: pulls models into the native Ollama;
+  - *needs input*: secrets (entered without echo), host paths for mounts,
+    endpoints of node-local servers;
+  - *removal*: no longer required;
+  - *blocking*: unsupported permission-rules version, agentrealm too old,
+    Ollama unreachable.
+- **Verify** includes the rules version handshake and a conformance self-test
+  (64 shared vectors).
+- **State** lives in `state_dir`:
+  - a per-realm `lock.json`;
+  - `secrets.env` (0600, read by the runtime; the environment wins);
+  - `compose.override.yml` with the realm's volume mounts.
+
+Answers file:
+
+```toml
+[secrets]
+GITHUB_TOKEN = "…"
+[mounts]
+"/app/data" = "/srv/realm-data"
+[endpoints]
+local-files = "http://localhost:9000/mcp"
+```
+
 ## Running on another machine
 
 A node only needs network reach to the agentdruids Postgres (and, later, its API):

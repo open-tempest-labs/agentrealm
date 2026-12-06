@@ -17,6 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd --system --uid 10001 agentrealm \
     && mkdir -p /var/lib/agentrealm && chown agentrealm /var/lib/agentrealm
 COPY --from=build /usr/local/bin/agentrealm /usr/local/bin/agentrealm
+# Lets `verify` check mounted container paths instead of host sources.
+ENV AGENTREALM_IN_CONTAINER=1
 USER agentrealm
 EXPOSE 7700
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \

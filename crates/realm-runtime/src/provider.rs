@@ -10,11 +10,9 @@ use oi_kit_providers::{
     ollama::OllamaProviderBuilder,
     openai::OpenAiProviderBuilder,
 };
-use realm_core::{config::ProvidersConfig, model::ModelBinding};
+use realm_core::model::ModelBinding;
 
-fn env_key(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
+use crate::RuntimeSettings;
 
 fn client(base_url: &str, auth: AuthMethod) -> Result<ApiClient> {
     ApiClient::new_with_tls(base_url.to_owned(), auth, None)
@@ -23,7 +21,12 @@ fn client(base_url: &str, auth: AuthMethod) -> Result<ApiClient> {
 
 /// Build the provider for `binding.provider`. agentdruids allows
 /// `ollama | openai | anthropic | local`; `local` is treated as Ollama.
-pub fn build_provider(binding: &ModelBinding, cfg: &ProvidersConfig) -> Result<Arc<dyn Provider>> {
+pub fn build_provider(
+    binding: &ModelBinding,
+    settings: &RuntimeSettings,
+) -> Result<Arc<dyn Provider>> {
+    let cfg = &settings.providers;
+    let env_key = |name: &str| settings.secret(name);
     let provider: Arc<dyn Provider> = match binding.provider.as_str() {
         "ollama" | "local" => {
             let auth =

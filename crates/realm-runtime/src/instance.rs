@@ -43,7 +43,7 @@ impl ElementalInstance {
         parent_cancel: &CancellationToken,
     ) -> Result<Self, RealmError> {
         let def = &resolved.definition;
-        let provider = provider::build_provider(&resolved.model, &settings.providers)
+        let provider = provider::build_provider(&resolved.model, settings)
             .map_err(|e| RealmError::Provider(format!("{}: {e:#}", def.slug)))?;
         let max_turns = def
             .llm_config

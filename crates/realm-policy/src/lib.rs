@@ -213,14 +213,32 @@ pub fn check_location(elemental: &[String], druid: Option<&[String]>, location: 
     Decision::allow()
 }
 
-#[cfg(test)]
-mod conformance {
-    //! Runs every case in `spec/permission-vectors.json`.
-
+/// The vectors this build was tested against, and a runner for any copy of
+/// them. `install`/`upgrade` use it for the rules version handshake and the
+/// conformance self-test against a deployment's own vectors (DESIGN §8.3).
+pub mod conformance {
     use super::*;
     use serde::Deserialize;
 
-    const VECTORS: &str = include_str!("../../../spec/permission-vectors.json");
+    /// `spec/permission-vectors.json` as of this build.
+    pub const BUNDLED_VECTORS: &str = include_str!("../../../spec/permission-vectors.json");
+
+    /// Rules versions this implementation conforms to.
+    pub const SUPPORTED_VERSIONS: &[u32] = &[1];
+
+    #[derive(Debug, Clone)]
+    pub struct Report {
+        pub version: u32,
+        pub cases: usize,
+        /// One line per failed case; empty means full conformance.
+        pub failures: Vec<String>,
+    }
+
+    impl Report {
+        pub fn passed(&self) -> bool {
+            self.failures.is_empty()
+        }
+    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -283,10 +301,6 @@ mod conformance {
         expect: String,
     }
 
-    fn vectors() -> Vectors {
-        serde_json::from_str(VECTORS).expect("permission-vectors.json parses")
-    }
-
     fn outcome(d: &Decision) -> String {
         match d {
             Decision::Allow { .. } => "allow".into(),
@@ -294,58 +308,47 @@ mod conformance {
         }
     }
 
-    #[test]
-    fn vectors_version_is_supported() {
-        assert_eq!(vectors().version, 1);
-    }
-
-    #[test]
-    fn tool_patterns() {
-        for c in vectors().tool_pattern {
-            assert_eq!(
-                tool_pattern_matches(&c.pattern, &c.tool),
-                c.matches,
-                "{} vs {}",
-                c.pattern,
-                c.tool
-            );
-        }
-    }
-
-    #[test]
-    fn location_patterns() {
-        for c in vectors().location_pattern {
-            assert_eq!(
-                location_pattern_matches(&c.pattern, &c.location),
-                c.matches,
-                "{} vs {}",
-                c.pattern,
-                c.location
-            );
-        }
-    }
-
-    #[test]
-    fn normalization() {
-        for c in vectors().normalize {
-            match normalize_location(&c.input) {
-                Ok(out) => {
-                    assert!(!c.error, "{} should be rejected, got {out}", c.input);
-                    assert_eq!(Some(out), c.output, "{}", c.input);
-                }
-                Err(_) => assert!(c.error, "{} should normalize", c.input),
+    /// Run every case in a vectors document against this implementation.
+    /// `Err` means the document itself could not be read.
+    pub fn run(vectors_json: &str) -> Result<Report, String> {
+        let v: Vectors = serde_json::from_str(vectors_json).map_err(|e| e.to_string())?;
+        let mut failures = Vec::new();
+        let mut cases = 0;
+        let mut check = |ok: bool, what: String| {
+            cases += 1;
+            if !ok {
+                failures.push(what);
             }
-        }
-    }
+        };
 
-    #[test]
-    fn mcp_decisions() {
-        for c in vectors().mcp_decision {
+        for c in &v.tool_pattern {
+            let got = tool_pattern_matches(&c.pattern, &c.tool);
+            check(
+                got == c.matches,
+                format!("toolPattern {} vs {}: got {got}", c.pattern, c.tool),
+            );
+        }
+        for c in &v.location_pattern {
+            let got = location_pattern_matches(&c.pattern, &c.location);
+            check(
+                got == c.matches,
+                format!("locationPattern {} vs {}: got {got}", c.pattern, c.location),
+            );
+        }
+        for c in &v.normalize {
+            let got = normalize_location(&c.input);
+            let ok = match &got {
+                Ok(out) => !c.error && c.output.as_deref() == Some(out.as_str()),
+                Err(_) => c.error,
+            };
+            check(ok, format!("normalize {}: got {got:?}", c.input));
+        }
+        for c in &v.mcp_decision {
             let legacy = match c.legacy_bare_names.as_deref() {
                 Some("reject") => LegacyBareNames::Reject,
                 _ => LegacyBareNames::Warn,
             };
-            let check = McpCheck {
+            let input = McpCheck {
                 realm_servers: &c.realm_servers,
                 servers: &c.servers,
                 elemental_realm: &c.elemental_realm,
@@ -353,19 +356,55 @@ mod conformance {
                 mcp_tools: &c.mcp_tools,
                 legacy,
             };
-            let d = check_mcp(&check, &c.server, &c.tool);
-            assert_eq!(outcome(&d), c.expect, "{}", c.name);
-            if let Decision::Allow { warnings } = &d {
-                assert_eq!(warnings.len(), c.warnings, "{} warnings", c.name);
-            }
+            let d = check_mcp(&input, &c.server, &c.tool);
+            let warnings_ok = match &d {
+                Decision::Allow { warnings } => warnings.len() == c.warnings,
+                Decision::Deny(_) => true,
+            };
+            check(
+                outcome(&d) == c.expect && warnings_ok,
+                format!("mcpDecision '{}': got {d:?}, want {}", c.name, c.expect),
+            );
         }
+        for c in &v.location_decision {
+            let d = check_location(&c.elemental, c.druid.as_deref(), &c.location);
+            check(
+                outcome(&d) == c.expect,
+                format!(
+                    "locationDecision '{}': got {}, want {}",
+                    c.name,
+                    outcome(&d),
+                    c.expect
+                ),
+            );
+        }
+        Ok(Report {
+            version: v.version,
+            cases,
+            failures,
+        })
     }
 
-    #[test]
-    fn location_decisions() {
-        for c in vectors().location_decision {
-            let d = check_location(&c.elemental, c.druid.as_deref(), &c.location);
-            assert_eq!(outcome(&d), c.expect, "{}", c.name);
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bundled_vectors_pass() {
+            let report = run(BUNDLED_VECTORS).expect("vectors parse");
+            assert!(SUPPORTED_VERSIONS.contains(&report.version));
+            assert!(report.cases >= 64, "only {} cases ran", report.cases);
+            assert!(report.passed(), "failures:\n{}", report.failures.join("\n"));
+        }
+
+        #[test]
+        fn a_wrong_expectation_is_reported() {
+            let doc = r#"{"version":1,"toolPattern":[{"pattern":"a","tool":"b","match":true}],
+                "locationPattern":[],"normalize":[],"mcpDecision":[],"locationDecision":[]}"#;
+            let report = run(doc).unwrap();
+            assert_eq!(report.cases, 1);
+            assert_eq!(report.failures.len(), 1);
+            assert!(run("not json").is_err());
         }
     }
 }

@@ -23,6 +23,12 @@ pub struct RealmConfig {
     pub limits: LimitsConfig,
     pub providers: ProvidersConfig,
     pub auth: AuthConfig,
+    /// Node state: provisioning lock files and the secrets env file. Default:
+    /// `$XDG_DATA_HOME/agentrealm` (or `~/.local/share/agentrealm`).
+    pub state_dir: Option<PathBuf>,
+    /// agentdruids `config/mcp-servers.json`, read when generating realm
+    /// manifests (interim until definitions move to the DB/API, #137/#138).
+    pub mcp_servers_file: Option<PathBuf>,
     /// agentdruids `prompts/` directory (global and agent-type prompt layers).
     /// Interim until the realm bundle API serves prompt layers (agentdruids#138).
     pub prompts_dir: Option<PathBuf>,
@@ -120,11 +126,71 @@ impl Default for RealmConfig {
                 credentials_path: None,
             },
             prompts_dir: None,
+            state_dir: None,
+            mcp_servers_file: None,
+        }
+    }
+}
+
+/// Reject keys the config doesn't know, naming them. A common TOML mistake is a
+/// top-level key written after a `[table]` header, which silently becomes
+/// part of that table. Environment variables are not checked: deployments
+/// pass unrelated `AGENTREALM_*` variables (e.g. the published port).
+fn check_known_keys(path: &Path) -> Result<(), Box<figment::Error>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Box::new(figment::Error::from(format!("{}: {e}", path.display()))))?;
+    let file: toml::Value = toml::from_str(&text)
+        .map_err(|e| Box::new(figment::Error::from(format!("{}: {e}", path.display()))))?;
+    let known = serde_json::to_value(RealmConfig::default()).unwrap_or_default();
+    let mut unknown = Vec::new();
+    collect_unknown(&file, &known, "", &mut unknown);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(Box::new(figment::Error::from(format!(
+        "unknown config key(s) in {}: {}. Top-level keys must come before the first [table] header.",
+        path.display(),
+        unknown.join(", ")
+    ))))
+}
+
+fn collect_unknown(
+    file: &toml::Value,
+    known: &serde_json::Value,
+    prefix: &str,
+    out: &mut Vec<String>,
+) {
+    let (Some(table), Some(fields)) = (file.as_table(), known.as_object()) else {
+        return;
+    };
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match fields.get(key) {
+            None => out.push(path),
+            Some(sub) if sub.is_object() => collect_unknown(value, sub, &path, out),
+            Some(_) => {}
         }
     }
 }
 
 impl RealmConfig {
+    /// The node state directory (configured, or the XDG default).
+    pub fn state_dir(&self) -> PathBuf {
+        self.state_dir.clone().unwrap_or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
+                })
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("agentrealm")
+        })
+    }
+
     pub fn load(path: Option<&Path>) -> Result<Self, Box<figment::Error>> {
         let mut fig = Figment::from(Serialized::defaults(Self::default()));
         if let Some(p) = path {
@@ -136,10 +202,44 @@ impl RealmConfig {
                     p.display()
                 ))));
             }
+            check_known_keys(p)?;
             fig = fig.merge(Toml::file(p));
         }
         fig.merge(Env::prefixed("AGENTREALM_").split("__"))
             .extract()
             .map_err(Box::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(contents: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "agentrealm-config-{}-{}.toml",
+            std::process::id(),
+            contents.len()
+        ));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn misplaced_top_level_keys_are_rejected_by_name() {
+        let path = write(
+            "realms = [\"a\"]\n[providers]\nollama_url = \"http://x\"\nmcp_servers_file = \"f\"\n",
+        );
+        let err = RealmConfig::load(Some(&path)).unwrap_err().to_string();
+        assert!(err.contains("providers.mcp_servers_file"), "{err}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_example_config_is_valid() {
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/agentrealm.example.toml");
+        let cfg = RealmConfig::load(Some(&example)).expect("example config loads");
+        assert!(cfg.mcp_servers_file.is_some() && cfg.prompts_dir.is_some());
     }
 }
