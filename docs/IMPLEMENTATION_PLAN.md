@@ -111,24 +111,39 @@ ready), then the tools that depend on both.
       (agentdruids#143).
 
 **3b. Provisioning: `install`, `upgrade`, `status` (one reconcile engine)**
-- [ ] Manifest model, shared with agentdruids domain bundles' requirements
-      manifest (agentdruids#143). Includes policy settings, the rules version
-      and the minimum agentrealm version.
-- [ ] Interim manifest generation on the node, from `druids_core` plus the
-      mounted `mcp-servers.json`, until the API serves it (#138).
-- [ ] Reconcile engine:
-      - desired state (manifest) vs the per-realm lock file;
-      - a classified plan: automatic, needs input, removal, blocking.
-- [ ] `install`: fetch → plan → gather (interactive or answers file) → apply
-      (env file, compose override, mounts, `ollama pull`) → verify → write the
-      lock file.
-- [ ] Verify includes the rules version handshake and a conformance
-      self-test against agentdruids' `permission-vectors.json`.
-- [ ] `upgrade [--plan]`: the plan against the lock file, then apply. Never
-      applies changes that need input or credentials without the operator.
-- [ ] `status` plus drift detection: poll the manifest hash; "upgrade
-      available" and degraded readiness in `/readyz`, `whoami` and the chat
-      banner.
+- [x] Manifest model (`realm-provision`): policy settings, rules version,
+      minimum agentrealm version, servers with locality, models, secrets and
+      paths. Its content hash ignores warnings and source.
+- [x] Interim manifest generation from `druids_core` plus `mcp-servers.json`.
+      Locality is inferred (and flagged as inferred) until definitions
+      declare it; models are resolved through named configs; mount paths come
+      from `file:///` grants (nested ones collapsed).
+- [x] Reconcile engine: manifest vs the per-realm lock plus observation
+      (Ollama models, secrets present) → classified plan.
+- [x] `install` / `upgrade [--plan]`:
+      - gather is interactive (secrets without echo) or from an answers
+        file; non-interactive runs refuse without `--yes`;
+      - apply: Ollama pulls (streamed), a 0600 secrets file, the lock,
+        `compose.override.yml`;
+      - removals are applied;
+      - verify.
+- [x] Verify: rules handshake plus a conformance self-test (bundled vectors),
+      models, secrets, mount paths, server reachability.
+- [x] `status`: not installed / up to date / upgrade available / degraded /
+      blocked.
+- [x] The runtime reads provisioned secrets (the environment takes
+      precedence). Unknown config keys are rejected by name.
+- [x] Verified end-to-end on live data (native and Docker): install, drift →
+      degraded, refusal without inputs, upgrade with answers, unbinding →
+      removals; the hash is identical across environments.
+- [ ] Run the self-test against the deployment's own vectors once served
+      (#143); replace generation with the served manifest (#138).
+- [ ] Drift surfaced in `/readyz`, `whoami` and the chat banner (not only
+      `status`); periodic polling in `serve`.
+- [ ] Automated install of node-local servers from install specs. For now
+      the operator runs them and provides the endpoint.
+- [ ] Docker: apply `compose.override.yml` from the host side (today it is
+      written in the state volume).
 - [ ] Report the applied manifest hash and rules version in the registration
       lease (with phase 4 / #139).
 - [ ] Later: an A2UI front end for gather, plan and verify, plus

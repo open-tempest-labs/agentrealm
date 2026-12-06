@@ -17,6 +17,8 @@ use realm_store::PgRealmStore;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
+mod provision;
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -63,6 +65,30 @@ enum Command {
     Logout,
     /// Show the logged-in user and the druids they may assume on this node.
     Whoami,
+    /// Provision a hosted realm on this node: fetch its requirements, plan,
+    /// gather inputs, apply, verify.
+    Install {
+        realm: String,
+        /// Answers file (TOML: [secrets], [mounts], [endpoints]) for headless use.
+        #[arg(long)]
+        answers: Option<PathBuf>,
+        /// Apply automatic changes without asking.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Reconcile an installed realm with the deployment's current requirements.
+    Upgrade {
+        realm: String,
+        /// Show the classified plan only; change nothing.
+        #[arg(long)]
+        plan: bool,
+        #[arg(long)]
+        answers: Option<PathBuf>,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Provisioning state of the hosted realms (drift, missing inputs).
+    Status { realm: Option<String> },
     /// Print the effective configuration and exit.
     Config,
 }
@@ -117,6 +143,34 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Whoami => whoami(config).await,
+        Command::Install {
+            realm,
+            answers,
+            yes,
+        } => {
+            provision::reconcile(
+                &config,
+                &realm,
+                provision::Mode::Install,
+                provision::Options { answers, yes },
+            )
+            .await
+        }
+        Command::Upgrade {
+            realm,
+            plan,
+            answers,
+            yes,
+        } => {
+            provision::reconcile(
+                &config,
+                &realm,
+                provision::Mode::Upgrade { plan_only: plan },
+                provision::Options { answers, yes },
+            )
+            .await
+        }
+        Command::Status { realm } => provision::status(&config, realm).await,
         Command::Config => {
             println!("{config:#?}");
             Ok(())
@@ -140,7 +194,7 @@ async fn serve(config: RealmConfig) -> anyhow::Result<()> {
 
     let state = Arc::new(AppState {
         sessions: SessionRegistry::new(
-            RuntimeSettings::from_config(&config),
+            runtime_settings(&config),
             config.limits.max_concurrent_sessions,
             shutdown.clone(),
         ),
@@ -169,6 +223,16 @@ async fn serve(config: RealmConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Runtime settings, including secrets provisioned by `install`.
+fn runtime_settings(config: &RealmConfig) -> RuntimeSettings {
+    let mut settings = RuntimeSettings::from_config(config);
+    match realm_provision::NodeState::new(config.state_dir()).load_secrets() {
+        Ok(secrets) => settings.secrets = secrets,
+        Err(e) => tracing::warn!(error = %e, "could not read provisioned secrets"),
+    }
+    settings
+}
+
 async fn load_catalog(config: &RealmConfig) -> anyhow::Result<Arc<RealmCatalog>> {
     let store = PgRealmStore::connect(&config.database.url, config.database.max_connections)
         .await
@@ -183,7 +247,7 @@ async fn acp(config: RealmConfig, druid: Option<String>) -> anyhow::Result<()> {
     let catalog = load_catalog(&config).await?;
     catalog.refresh().await.context("loading realm catalog")?;
     let sessions = Arc::new(SessionRegistry::new(
-        RuntimeSettings::from_config(&config),
+        runtime_settings(&config),
         config.limits.max_concurrent_sessions,
         CancellationToken::new(),
     ));
@@ -268,11 +332,7 @@ async fn run_once(
         principal.label(),
         principal.realms.join(", ")
     );
-    let sessions = SessionRegistry::new(
-        RuntimeSettings::from_config(&config),
-        1,
-        CancellationToken::new(),
-    );
+    let sessions = SessionRegistry::new(runtime_settings(&config), 1, CancellationToken::new());
     let session = sessions.open(SessionOrigin::Local, principal).await?;
     let instance = session.elemental(&catalog, &elemental).await?;
     let model = &instance.resolved().model;

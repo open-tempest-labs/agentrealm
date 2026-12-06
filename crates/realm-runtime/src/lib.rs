@@ -5,6 +5,8 @@
 //! catalog's definitions, so concurrent sessions never share conversation
 //! state, tool connections or cancellation.
 //!
+//! Provisioned secrets reach providers through [`RuntimeSettings::secret`].
+//!
 //! The agentic loop itself is provided by the Goose Development Kit
 //! (`oi-kit-agent`); see `docs/DESIGN.md` §5 and the implementation plan.
 
@@ -32,6 +34,19 @@ pub struct RuntimeSettings {
     pub prompts: prompt::PromptComposer,
     /// Used when an Elemental's `llmConfig.agenticLoop.maxIterations` is unset.
     pub default_max_turns: u32,
+    /// Secrets provisioned by `agentrealm install` (the node's secrets file).
+    /// The process environment takes precedence over these.
+    pub secrets: std::collections::HashMap<String, String>,
+}
+
+impl RuntimeSettings {
+    /// A secret by name: process environment first, then provisioned secrets.
+    pub fn secret(&self, name: &str) -> Option<String> {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| self.secrets.get(name).cloned().filter(|v| !v.is_empty()))
+    }
 }
 
 impl RuntimeSettings {
@@ -40,6 +55,7 @@ impl RuntimeSettings {
             providers: cfg.providers.clone(),
             prompts: prompt::PromptComposer::new(cfg.prompts_dir.clone()),
             default_max_turns: cfg.limits.max_turns,
+            secrets: Default::default(),
         }
     }
 }
