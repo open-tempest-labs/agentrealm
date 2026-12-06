@@ -95,13 +95,20 @@ impl ElementalInstance {
         &self,
         request: &ActivityRequest,
         context: Vec<(String, String)>,
+        tools: Option<std::sync::Arc<crate::tools::RealmTools>>,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Result<TurnOutput, RealmError> {
         let turn = self.cancel.child_token();
         *self.current_turn.lock().unwrap() = Some(turn.clone());
         let result = self
             .agent
-            .run_turn(activity_prompt(request), context, events, turn.clone())
+            .run_turn(
+                activity_prompt(request),
+                context,
+                tools,
+                events,
+                turn.clone(),
+            )
             .await;
         *self.current_turn.lock().unwrap() = None;
         let result = result.map_err(|e| RealmError::Agent(format!("{e:#}")))?;

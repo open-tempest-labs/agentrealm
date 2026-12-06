@@ -17,6 +17,7 @@ pub mod instance;
 pub mod prompt;
 pub mod provider;
 pub mod sessions;
+pub mod tools;
 
 pub use access::{EligibleDruid, UserAccess, resolve_access};
 pub use catalog::RealmCatalog;
@@ -37,6 +38,8 @@ pub struct RuntimeSettings {
     /// Secrets provisioned by `agentrealm install` (the node's secrets file).
     /// The process environment takes precedence over these.
     pub secrets: std::collections::HashMap<String, String>,
+    /// Where `file:///` paths live on this node (provisioned mounts).
+    pub files: std::sync::Arc<tools::FileAccess>,
 }
 
 impl RuntimeSettings {
@@ -56,6 +59,10 @@ impl RuntimeSettings {
             prompts: prompt::PromptComposer::new(cfg.prompts_dir.clone()),
             default_max_turns: cfg.limits.max_turns,
             secrets: Default::default(),
+            files: std::sync::Arc::new(tools::FileAccess {
+                mounts: Default::default(),
+                in_container: tools::FileAccess::detect_container(),
+            }),
         }
     }
 }

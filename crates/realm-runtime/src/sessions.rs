@@ -16,6 +16,7 @@ use crate::{
     gdk_agent::events::AgentEvent,
     instance::{ElementalInstance, TurnOutput},
     prompt::{self, Contribution},
+    tools::{Approver, RealmTools},
 };
 
 pub struct RealmSession {
@@ -82,9 +83,21 @@ impl RealmSession {
         catalog: &RealmCatalog,
         elemental: &str,
         request: &ActivityRequest,
+        approver: Arc<dyn Approver>,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Result<TurnOutput, RealmError> {
         let instance = self.elemental(catalog, elemental).await?;
+        // Native tools for this turn: the Elemental's grants ∩ the assumed
+        // druid's (docs/permissions.md §5), resolved on this node's mounts.
+        let grants = |ra: Option<&realm_core::model::ResourceAccess>| {
+            ra.map(|r| r.grants()).unwrap_or_default()
+        };
+        let tools = Arc::new(RealmTools::new(
+            grants(instance.resolved().definition.resource_access.as_ref()),
+            Some(grants(self.principal.druid.resource_access.as_ref())),
+            self.settings.files.clone(),
+            approver,
+        ));
         let others: Vec<Contribution> = self
             .contributions
             .lock()
@@ -94,7 +107,9 @@ impl RealmSession {
             .cloned()
             .collect();
         let context = prompt::directing_context(&self.principal, self.brief().as_deref(), &others);
-        let output = instance.run_turn(request, context, events).await?;
+        let output = instance
+            .run_turn(request, context, Some(tools), events)
+            .await?;
         if !output.cancelled && !output.content.trim().is_empty() {
             let mut contributions = self.contributions.lock().unwrap();
             contributions.retain(|c| c.elemental != elemental);
