@@ -126,6 +126,7 @@ fn druid_from_row(row: &PgRow) -> Result<DruidDefinition> {
         accessible_realms: accessible_realms(&realm_access),
         prompt_config: json::<Option<PromptConfig>>(row, "prompt_config", &slug)?,
         system_prompt: llm.system_prompt,
+        resource_access: json::<Option<ResourceAccess>>(row, "resource_access", &slug)?,
         slug,
     })
 }
@@ -228,7 +229,7 @@ impl RealmStore for PgRealmStore {
     async fn assumable_druids(&self, user: &UserRecord) -> Result<Vec<DruidDefinition>> {
         // druid_id grants may hold the slug or the legacy UUID.
         const SQL: &str = "SELECT a.id, a.slug_id, a.name, a.description, a.status, \
-                a.specialization, a.realm_access, a.prompt_config, a.llm_config \
+                a.specialization, a.realm_access, a.prompt_config, a.llm_config, a.resource_access \
              FROM druids_core.agents a \
              WHERE a.type = 'druid' AND a.status = 'active' AND ( \
                 $2 \

@@ -27,6 +27,7 @@ crates/
   realm-acp       ACP local interface (agent-client-protocol)
   realm-a2ui      A2UI surfaces (a2ui-types)
   realm-auth      OIDC device-code login, credential cache, token validation
+  realm-policy    tool permission rules shared with agentdruids (docs/permissions.md)
   agentrealm      binary: serve | acp | chat | run | login | logout | whoami | config
 docker/Dockerfile
 docker-compose.yml

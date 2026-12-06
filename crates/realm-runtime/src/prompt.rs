@@ -192,6 +192,7 @@ mod tests {
                     ..Default::default()
                 }),
                 system_prompt: system_prompt.map(Into::into),
+                resource_access: None,
             },
             realms: vec!["launch-visibility".into()],
             mode: ActingMode::Embodied,

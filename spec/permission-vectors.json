@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "description": "Conformance vectors for docs/permissions.md. Shared by agentrealm and agentdruids; change both together and bump version.",
+  "toolPattern": [
+    { "pattern": "*", "tool": "anything_at_all", "match": true },
+    { "pattern": "get_*", "tool": "get_issue", "match": true },
+    { "pattern": "get_*", "tool": "list_issues", "match": false },
+    { "pattern": "*_commit", "tool": "create_commit", "match": true },
+    { "pattern": "*issue*", "tool": "list_issue_comments", "match": true },
+    { "pattern": "get_issue", "tool": "get_issue", "match": true },
+    { "pattern": "get_issue", "tool": "get_issues", "match": false, "note": "whole name must match" },
+    { "pattern": "get_.*", "tool": "get_x", "match": false, "note": "'.' is literal, not regex" },
+    { "pattern": "get_.*", "tool": "get_.x", "match": true },
+    { "pattern": "a|b", "tool": "a", "match": false, "note": "'|' is literal, not alternation" },
+    { "pattern": "a|b", "tool": "a|b", "match": true },
+    { "pattern": "get+", "tool": "gett", "match": false, "note": "'+' is literal" }
+  ],
+  "locationPattern": [
+    { "pattern": "file:///app/data/a.txt", "location": "file:///app/data/a.txt", "match": true },
+    { "pattern": "file:///app/data/a.txt", "location": "file:///app/data/aXtxt", "match": false, "note": "'.' is literal" },
+    { "pattern": "file:///app/data/*", "location": "file:///app/data/a.txt", "match": true },
+    { "pattern": "file:///app/data/*", "location": "file:///app/data/sub/a.txt", "match": false, "note": "'*' stays within a segment" },
+    { "pattern": "file:///app/data/**", "location": "file:///app/data/sub/a.txt", "match": true },
+    { "pattern": "file:///app/data/**", "location": "file:///app/data", "match": false, "note": "'**' needs the trailing '/' before it" },
+    { "pattern": "file:///app/data/**/*", "location": "file:///app/data", "match": true, "note": "directory rule includes the base" },
+    { "pattern": "file:///app/data/**/*", "location": "file:///app/data/x/y", "match": true },
+    { "pattern": "file:///app/data/**/*", "location": "file:///app/database", "match": false, "note": "directory rule needs '/' after the base" },
+    { "pattern": "https://api.example.com/**", "location": "https://api.example.com/v1/x", "match": true },
+    { "pattern": "https://api.example.com/**", "location": "https://api.example.com.evil.net/x", "match": false },
+    { "pattern": "https://*.example.com/**", "location": "https://a.b.example.com/x", "match": true, "note": "'*' may include dots (no '/')" },
+    { "pattern": "file:///app/data/file?.txt", "location": "file:///app/data/file1.txt", "match": true },
+    { "pattern": "file:///app/data/file?.txt", "location": "file:///app/data/file/.txt", "match": true, "note": "'?' matches '/' (agentdruids parity)" },
+    { "pattern": "file:///app/(x)/**", "location": "file:///app/(x)/y", "match": true, "note": "'(' and ')' are literal" }
+  ],
+  "normalize": [
+    { "input": "file:///app/data/a.txt", "output": "file:///app/data/a.txt" },
+    { "input": "file:///app/data/../../etc/passwd", "output": "file:///etc/passwd", "note": "traversal resolves before matching" },
+    { "input": "file:///app/data/./a/../b.txt", "output": "file:///app/data/b.txt" },
+    { "input": "file:///app/data/%2e%2e/secret", "output": "file:///app/secret", "note": "percent-encoded dot segments resolve too" },
+    { "input": "file:///app/data/a b.txt", "output": "file:///app/data/a%20b.txt" },
+    { "input": "HTTPS://API.Example.com:443/a/../b", "output": "https://api.example.com/b" },
+    { "input": "http://example.com:80/x", "output": "http://example.com/x" },
+    { "input": "ftp://example.com/x", "error": true, "note": "unsupported scheme" },
+    { "input": "file://otherhost/etc/passwd", "error": true, "note": "file URLs must have an empty host" },
+    { "input": "/app/data/a.txt", "error": true, "note": "not a URL" }
+  ],
+  "mcpDecision": [
+    {
+      "name": "granted by server:pattern",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["github:get_*"], "server": "github", "tool": "get_issue",
+      "expect": "allow"
+    },
+    {
+      "name": "pattern does not cover the tool",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["github:get_*"], "server": "github", "tool": "create_issue",
+      "expect": "deny:not-granted"
+    },
+    {
+      "name": "elemental's realm outside the principal's realms",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["other"],
+      "mcpTools": ["github:*"], "server": "github", "tool": "get_issue",
+      "expect": "deny:realm-not-reachable"
+    },
+    {
+      "name": "no principal (orchestrated) skips the realm check",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": null,
+      "mcpTools": ["github:*"], "server": "github", "tool": "get_issue",
+      "expect": "allow"
+    },
+    {
+      "name": "server not bound to the realm",
+      "realmServers": ["github"], "servers": { "github": ["*"], "jira": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["jira:*"], "server": "jira", "tool": "get_issue",
+      "expect": "deny:server-not-bound"
+    },
+    {
+      "name": "server does not offer the tool",
+      "realmServers": ["github", "jira"], "servers": { "github": ["*"], "jira": ["get_*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["jira:*"], "server": "jira", "tool": "create_issue",
+      "expect": "deny:tool-not-offered"
+    },
+    {
+      "name": "bound but undefined server offers nothing",
+      "realmServers": ["ghost"], "servers": {},
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["ghost:*"], "server": "ghost", "tool": "anything",
+      "expect": "deny:tool-not-offered"
+    },
+    {
+      "name": "legacy bare name allowed with a warning",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["get_issue"], "server": "github", "tool": "get_issue",
+      "expect": "allow", "warnings": 1
+    },
+    {
+      "name": "legacy bare name rejected in reject mode",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["get_issue"], "server": "github", "tool": "get_issue",
+      "legacyBareNames": "reject",
+      "expect": "deny:legacy-name-rejected"
+    },
+    {
+      "name": "legacy bare name grants the tool on any bound server",
+      "realmServers": ["github", "jira"], "servers": { "github": ["*"], "jira": ["get_*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["get_issue"], "server": "jira", "tool": "get_issue",
+      "expect": "allow", "warnings": 1
+    },
+    {
+      "name": "server name must match exactly",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["git:*"], "server": "github", "tool": "get_issue",
+      "expect": "deny:not-granted"
+    },
+    {
+      "name": "grant patterns are escaped",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["github:get_.*"], "server": "github", "tool": "get_issue",
+      "expect": "deny:not-granted"
+    },
+    {
+      "name": "entries split at the first ':'",
+      "realmServers": ["github"], "servers": { "github": ["*"] },
+      "elementalRealm": "oss", "principalRealms": ["oss"],
+      "mcpTools": ["github:ns:tool"], "server": "github", "tool": "ns:tool",
+      "expect": "allow"
+    }
+  ],
+  "locationDecision": [
+    {
+      "name": "elemental and druid both grant",
+      "elemental": ["file:///app/data/**"], "druid": ["file:///app/**"],
+      "location": "file:///app/data/a.txt", "expect": "allow"
+    },
+    {
+      "name": "traversal out of the grant is denied",
+      "elemental": ["file:///app/data/**"], "druid": ["file:///**"],
+      "location": "file:///app/data/../../etc/passwd", "expect": "deny:elemental-not-granted"
+    },
+    {
+      "name": "traversal that stays inside the grant is fine",
+      "elemental": ["file:///app/data/**"], "druid": ["file:///app/**"],
+      "location": "file:///app/data/x/../y.txt", "expect": "allow"
+    },
+    {
+      "name": "empty druid resourceAccess grants nothing",
+      "elemental": ["file:///app/data/**"], "druid": [],
+      "location": "file:///app/data/a.txt", "expect": "deny:druid-not-granted"
+    },
+    {
+      "name": "druid narrower than the elemental",
+      "elemental": ["file:///app/data/**"], "druid": ["file:///app/data/public/**"],
+      "location": "file:///app/data/private/a.txt", "expect": "deny:druid-not-granted"
+    },
+    {
+      "name": "no druid (orchestrated) checks the elemental only",
+      "elemental": ["file:///app/data/**"], "druid": null,
+      "location": "file:///app/data/a.txt", "expect": "allow"
+    },
+    {
+      "name": "elemental without grants",
+      "elemental": [], "druid": ["file:///**"],
+      "location": "file:///app/data/a.txt", "expect": "deny:elemental-not-granted"
+    },
+    {
+      "name": "unsupported scheme",
+      "elemental": ["file:///**"], "druid": ["file:///**"],
+      "location": "ftp://example.com/x", "expect": "deny:invalid-location"
+    },
+    {
+      "name": "URLs are normalized before matching",
+      "elemental": ["https://api.example.com/**"], "druid": ["https://**"],
+      "location": "https://API.example.com/v1/../v2/x", "expect": "allow"
+    }
+  ]
+}
