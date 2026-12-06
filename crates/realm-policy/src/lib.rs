@@ -85,11 +85,10 @@ pub fn location_pattern_matches(pattern: &str, location: &str) -> bool {
     if location == pattern {
         return true;
     }
-    if let Some(base) = pattern.strip_suffix("/**/*")
-        && (location == base || location.starts_with(&format!("{base}/")))
-    {
-        return true;
-    }
+    let (pattern, directory) = match pattern.strip_suffix("/**/*") {
+        Some(base) => (base, true),
+        None => (pattern, false),
+    };
     let mut re = String::new();
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
@@ -102,6 +101,9 @@ pub fn location_pattern_matches(pattern: &str, location: &str) -> bool {
             '?' => re.push('.'),
             other => re.push_str(&regex::escape(&other.to_string())),
         }
+    }
+    if directory {
+        re.push_str("(?:/.*)?");
     }
     compile(&re).is_some_and(|r| r.is_match(location))
 }
