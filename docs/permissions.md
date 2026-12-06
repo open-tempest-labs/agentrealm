@@ -38,9 +38,18 @@ Server definitions' `tools` and the tool part of `mcpTools` entries.
 - **Every other character is literal.**
 - **Exact match:** a pattern with no wildcards matches only the identical
   location.
-- **Directory rule:** a pattern ending in `/**/*` also matches its prefix and
-  anything under it. `file:///app/data/**/*` matches `file:///app/data` and
-  `file:///app/data/x/y`.
+- **Directory rule:** a pattern ending in `/**/*` matches its base and
+  anything under it. The base itself uses the normal grammar above, so
+  wildcards in it work:
+  - `file:///app/data/**/*` matches `file:///app/data` and
+    `file:///app/data/x/y`;
+  - `file:///app/*/**/*` matches `file:///app/data` and
+    `file:///app/data/a.txt`.
+
+> agentdruids today compares the base as **literal text**. A wildcard base
+> therefore misses the base directory and its direct children, and only
+> matches deeper paths. Fix: treat the base with the normal grammar,
+> optionally followed by `/` and anything.
 - The whole location must match.
 
 ## 3. Location normalization

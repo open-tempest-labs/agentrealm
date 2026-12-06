@@ -100,7 +100,7 @@ ready), then the tools that depend on both.
 **3a. Permission rules (parity with agentdruids)** (done 2026-12-05)
 - [x] `docs/permissions.md`: written rules (§8.3). Grammar, normalization,
       escaping, legacy bare names, Elemental ∩ druid; empty druid = deny.
-- [x] `spec/permission-vectors.json` v1: 59 cases across tool patterns,
+- [x] `spec/permission-vectors.json` v1: 64 cases across tool patterns,
       location patterns, normalization, MCP decisions and location decisions,
       including traversal, escaping and legacy-name cases.
 - [x] `realm-policy` crate: pure matchers plus `check_mcp` / `check_location`,
