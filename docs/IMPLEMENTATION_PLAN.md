@@ -165,6 +165,12 @@ ready), then the tools that depend on both.
       `tool_call_update` (kind, status, output); `chat` renders ⚙ / ✓ / ✗.
 - [x] Verified live on `gemma4:31b`: list → read → write; approve and reject
       in chat.
+- [x] Provisioning UX, found while trying it:
+      - mount prompts say "directory on this machine to mount at …";
+      - a default under `state_dir`, missing directories created, clear
+        errors when one can't be;
+      - recorded-but-missing sources are asked for again;
+      - `--reconfigure` re-asks every input.
 - [ ] `process_files_batch`; tool approvals configurable per agent via
       agentdruids' `toolPermissions`.
 - [ ] MCP client per locality: `anywhere` (direct), `central` (via the druids

@@ -79,6 +79,10 @@ enum Command {
         /// Apply automatic changes without asking.
         #[arg(long, short)]
         yes: bool,
+        /// Ask for every input again (mounts, endpoints, secrets), offering
+        /// the current values.
+        #[arg(long)]
+        reconfigure: bool,
     },
     /// Reconcile an installed realm with the deployment's current requirements.
     Upgrade {
@@ -90,6 +94,10 @@ enum Command {
         answers: Option<PathBuf>,
         #[arg(long, short)]
         yes: bool,
+        /// Ask for every input again (mounts, endpoints, secrets), offering
+        /// the current values.
+        #[arg(long)]
+        reconfigure: bool,
     },
     /// Provisioning state of the hosted realms (drift, missing inputs).
     Status { realm: Option<String> },
@@ -152,12 +160,17 @@ async fn main() -> anyhow::Result<()> {
             realm,
             answers,
             yes,
+            reconfigure,
         } => {
             provision::reconcile(
                 &config,
                 &realm,
                 provision::Mode::Install,
-                provision::Options { answers, yes },
+                provision::Options {
+                    answers,
+                    yes,
+                    reconfigure,
+                },
             )
             .await
         }
@@ -166,12 +179,17 @@ async fn main() -> anyhow::Result<()> {
             plan,
             answers,
             yes,
+            reconfigure,
         } => {
             provision::reconcile(
                 &config,
                 &realm,
                 provision::Mode::Upgrade { plan_only: plan },
-                provision::Options { answers, yes },
+                provision::Options {
+                    answers,
+                    yes,
+                    reconfigure,
+                },
             )
             .await
         }

@@ -146,6 +146,16 @@ $AR install launch-visibility --yes --answers answers.toml   # headless
   - *removal*: no longer required;
   - *blocking*: unsupported permission-rules version, agentrealm too old,
     Ollama unreachable.
+- **Mount inputs** ask for a *directory on this machine* to mount at the
+  container path.
+  - Enter accepts the default: the recorded value, else
+    `<state_dir>/realms/<realm>/mounts/<container path>`.
+  - Missing directories are created (natively).
+  - Headless runs use the default automatically.
+  - A recorded directory that no longer exists is asked for again.
+- **Change any input** with `agentrealm upgrade <realm> --reconfigure`, which
+  re-asks mounts, endpoints and secrets, showing current values (Enter keeps
+  them). An `--answers` file works too.
 - **Verify** includes the rules version handshake and a conformance self-test
   (64 shared vectors).
 - **State** lives in `state_dir`:
