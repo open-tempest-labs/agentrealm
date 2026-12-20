@@ -48,6 +48,20 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+## Install the CLI
+
+```bash
+cargo install --path crates/agentrealm --locked      # puts `agentrealm` on PATH (~/.cargo/bin)
+export AGENTREALM_CONFIG=$HOME/Projects/agentrealm/config/agentrealm.example.toml   # add to ~/.zshrc
+agentrealm config                                     # check the effective configuration
+```
+
+Relative paths in the config file (prompts, `mcp-servers.json`) resolve
+against the config file's directory, so `agentrealm` works from any
+directory. Re-run the `cargo install` after pulling changes.
+
+> Don't alias it to `ar`: that's the system archive tool (`/usr/bin/ar`).
+
 ## Run
 
 **Locally**, against agentdruids Postgres exposed on localhost:
@@ -64,10 +78,9 @@ the druids UI: you never get a realm directly. You assume a **druid** you've
 been granted, and act as it (DESIGN §7).
 
 ```bash
-AR="./target/debug/agentrealm -c config/agentrealm.example.toml"   # bash; in zsh use an array
-$AR login                 # device code: open the URL, enter the code (dev users: user@druids.dev / druids)
-$AR whoami                # you, and the druids you may assume on this node
-$AR chat --as campaign-coordinator-druid -e positioner-elemental
+agentrealm login                 # device code: open the URL, enter the code (dev users: user@druids.dev / druids)
+agentrealm whoami                # you, and the druids you may assume on this node
+agentrealm chat --as campaign-coordinator-druid -e positioner-elemental
 # /elementals · /use <slug> · /brief <text> · /quit · Ctrl-C cancels a turn
 ```
 
@@ -96,7 +109,7 @@ AGENTREALM_REALMS='["launch-visibility"]' \
 cp .env.example .env    # set AGENTREALM_REALMS, DRUIDS_HOST
 docker compose up -d --build
 docker logs -f agentrealm
-docker compose run --rm agentrealm login        # cached in the agentrealm-auth volume
+docker compose run --rm agentrealm login        # cached in the agentrealm-state volume
 docker compose run --rm agentrealm chat --as <druid>
 ```
 
@@ -132,11 +145,11 @@ realm's definitions: models, MCP servers (with locality), secrets, and the
 container paths behind `file:///` grants.
 
 ```bash
-$AR status                                  # per realm: not installed / up to date / upgrade available / degraded
-$AR upgrade launch-visibility --plan        # dry run: the classified plan
-$AR install launch-visibility               # plan → gather → apply → verify
-$AR upgrade launch-visibility               # after the deployment changes; shows the plan first
-$AR install launch-visibility --yes --answers answers.toml   # headless
+agentrealm status                                  # per realm: not installed / up to date / upgrade available / degraded
+agentrealm upgrade launch-visibility --plan        # dry run: the classified plan
+agentrealm install launch-visibility               # plan → gather → apply → verify
+agentrealm upgrade launch-visibility               # after the deployment changes; shows the plan first
+agentrealm install launch-visibility --yes --answers answers.toml   # headless
 ```
 
 - **Plan classes:**
