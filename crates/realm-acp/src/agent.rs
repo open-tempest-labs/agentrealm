@@ -22,10 +22,12 @@ use agent_client_protocol::{
     schema::v1::{
         AgentCapabilities, AuthMethod, AuthMethodTerminal, AuthenticateRequest,
         AuthenticateResponse, AvailableCommand, AvailableCommandsUpdate, CancelNotification,
-        ContentBlock, ContentChunk, Implementation, InitializeRequest, InitializeResponse,
-        NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
-        SessionMode, SessionModeState, SessionNotification, SessionUpdate, SetSessionModeRequest,
-        SetSessionModeResponse, StopReason, TextContent,
+        Content, ContentBlock, ContentChunk, Implementation, InitializeRequest, InitializeResponse,
+        NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
+        PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+        SessionId, SessionMode, SessionModeState, SessionNotification, SessionUpdate,
+        SetSessionModeRequest, SetSessionModeResponse, StopReason, TextContent, ToolCall,
+        ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
     },
 };
 use realm_auth::{AuthError, CredentialStore, OidcClient};
@@ -35,11 +37,57 @@ use realm_core::{
     session::{ActivityRequest, SessionOrigin},
 };
 use realm_runtime::{
-    RealmCatalog, RealmSession, SessionRegistry, gdk_agent::events::AgentEvent,
-    gdk_providers::conversation::message::MessageContent, resolve_access,
+    RealmCatalog, RealmSession, SessionRegistry,
+    gdk_agent::events::AgentEvent,
+    gdk_providers::conversation::message::MessageContent,
+    resolve_access,
+    tools::{ApprovalRequest, Approver},
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+
+/// Asks the ACP client to approve a tool call (`session/request_permission`).
+struct AcpApprover {
+    cx: ConnectionTo<Client>,
+    session_id: SessionId,
+}
+
+#[async_trait::async_trait]
+impl Approver for AcpApprover {
+    async fn approve(&self, request: &ApprovalRequest) -> bool {
+        let mut fields = ToolCallUpdateFields::new()
+            .title(request.summary.clone())
+            .kind(tool_kind(&request.tool));
+        fields.raw_input = Some(request.input.clone());
+        let ask = RequestPermissionRequest::new(
+            self.session_id.clone(),
+            ToolCallUpdate::new(request.tool_call_id.clone(), fields),
+            vec![
+                PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+            ],
+        );
+        match self.cx.send_request(ask).block_task().await {
+            Ok(resp) => matches!(
+                resp.outcome,
+                RequestPermissionOutcome::Selected(ref s) if s.option_id.to_string() == "allow"
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, "permission request failed; denying");
+                false
+            }
+        }
+    }
+}
+
+fn tool_kind(tool: &str) -> ToolKind {
+    match tool {
+        "read_file" | "list_files" => ToolKind::Read,
+        "write_file" => ToolKind::Edit,
+        "fetch_url" => ToolKind::Fetch,
+        _ => ToolKind::Other,
+    }
+}
 
 /// The terminal login method advertised to ACP clients.
 pub const LOGIN_METHOD: &str = "device-code";
@@ -223,8 +271,12 @@ impl AcpRealm {
             parameters: Value::Null,
             context: Default::default(),
         };
+        let approver: Arc<dyn Approver> = Arc::new(AcpApprover {
+            cx: cx.clone(),
+            session_id: req.session_id.clone(),
+        });
         let result = realm
-            .run_turn(&self.catalog, &elemental, &request, tx)
+            .run_turn(&self.catalog, &elemental, &request, approver, tx)
             .await;
         let _ = forwarder.await;
         let output = result.map_err(realm_error)?;
@@ -258,6 +310,64 @@ fn updates(event: AgentEvent) -> Vec<SessionUpdate> {
                 .map(|t| SessionUpdate::AgentMessageChunk(text_chunk(t))),
             MessageContent::Thinking(t) if !t.thinking.is_empty() => {
                 Some(SessionUpdate::AgentThoughtChunk(text_chunk(&t.thinking)))
+            }
+            MessageContent::ToolRequest(req) => {
+                let (name, title, input) = match &req.tool_call {
+                    Ok(call) => {
+                        let args = call.arguments.clone().map(serde_json::Value::Object);
+                        let target = args
+                            .as_ref()
+                            .and_then(|a| {
+                                ["file_url", "directory_url", "url"]
+                                    .iter()
+                                    .find_map(|k| a.get(*k)?.as_str())
+                            })
+                            .map(|t| format!(" {t}"))
+                            .unwrap_or_default();
+                        (
+                            call.name.to_string(),
+                            format!("{}{target}", call.name),
+                            args,
+                        )
+                    }
+                    Err(e) => (
+                        "invalid".to_owned(),
+                        format!("invalid tool call: {}", e.message),
+                        None,
+                    ),
+                };
+                let mut tc = ToolCall::new(req.id.clone(), title)
+                    .kind(tool_kind(&name))
+                    .status(ToolCallStatus::InProgress);
+                tc.raw_input = input;
+                Some(SessionUpdate::ToolCall(tc))
+            }
+            MessageContent::ToolResponse(resp) => {
+                let (failed, output) = match &resp.tool_result {
+                    Ok(r) => (
+                        r.is_error == Some(true),
+                        r.content
+                            .iter()
+                            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    Err(e) => (true, e.message.to_string()),
+                };
+                let output: String = output.chars().take(2000).collect();
+                let fields = ToolCallUpdateFields::new()
+                    .status(if failed {
+                        ToolCallStatus::Failed
+                    } else {
+                        ToolCallStatus::Completed
+                    })
+                    .content(vec![ToolCallContent::Content(Content::new(
+                        ContentBlock::Text(TextContent::new(output)),
+                    ))]);
+                Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    resp.id.clone(),
+                    fields,
+                )))
             }
             _ => None,
         })

@@ -71,16 +71,9 @@ impl Answers {
     }
 
     /// Ask the operator for every needed input not already answered. Secrets
-    /// are read without echo.
-    pub fn gather_interactively(&mut self, plan: &Plan) -> Result<()> {
-        let stdin = std::io::stdin();
-        let line = |prompt: &str| -> Result<String> {
-            print!("{prompt}");
-            std::io::stdout().flush()?;
-            let mut s = String::new();
-            stdin.lock().read_line(&mut s)?;
-            Ok(s.trim().to_owned())
-        };
+    /// are read without echo; mounts and endpoints offer `defaults` (Enter
+    /// accepts).
+    pub fn gather_interactively(&mut self, plan: &Plan, defaults: &Defaults) -> Result<()> {
         for item in plan.of(Class::NeedsInput) {
             if self.answers(&item.action) {
                 continue;
@@ -93,14 +86,15 @@ impl Answers {
                     }
                 }
                 Action::MapMount { container_path } => {
-                    let v = line(&format!("  host path for {container_path}: "))?;
-                    if !v.is_empty() {
+                    let d = defaults.mounts.get(container_path);
+                    if let Some(v) = prompt_line(&mount_label(container_path), d)? {
                         self.mounts.insert(container_path.clone(), v);
                     }
                 }
                 Action::ProvideEndpoint { server } => {
-                    let v = line(&format!("  endpoint URL of node-local server {server}: "))?;
-                    if !v.is_empty() {
+                    let d = defaults.endpoints.get(server);
+                    let label = format!("  endpoint URL of node-local server {server}");
+                    if let Some(v) = prompt_line(&label, d)? {
                         self.endpoints.insert(server.clone(), v);
                     }
                 }
@@ -109,6 +103,80 @@ impl Answers {
         }
         Ok(())
     }
+
+    /// `--reconfigure`: ask for every input the realm needs, offering the
+    /// current value (or the default) so Enter keeps it.
+    pub fn gather_reconfigure(&mut self, m: &RealmManifest, defaults: &Defaults) -> Result<()> {
+        for p in &m.paths {
+            let d = defaults.mounts.get(&p.container_path);
+            if let Some(v) = prompt_line(&mount_label(&p.container_path), d)? {
+                self.mounts.insert(p.container_path.clone(), v);
+            }
+        }
+        for s in m
+            .mcp_servers
+            .iter()
+            .filter(|s| s.locality == Locality::Node)
+        {
+            let d = defaults.endpoints.get(&s.id);
+            let label = format!("  endpoint URL of node-local server {}", s.id);
+            if let Some(v) = prompt_line(&label, d)? {
+                self.endpoints.insert(s.id.clone(), v);
+            }
+        }
+        for s in &m.secrets {
+            let v = rpassword::prompt_password(format!(
+                "  {} ({}) [Enter keeps the current value]: ",
+                s.name, s.description
+            ))?;
+            if !v.is_empty() {
+                self.secrets.insert(s.name.clone(), v);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fill unanswered mount inputs from `defaults` (headless runs).
+    pub fn fill_mount_defaults(&mut self, plan: &Plan, defaults: &Defaults) {
+        for item in plan.of(Class::NeedsInput) {
+            if let Action::MapMount { container_path } = &item.action
+                && !self.answers(&item.action)
+                && let Some(d) = defaults.mounts.get(container_path)
+            {
+                self.mounts.insert(container_path.clone(), d.clone());
+            }
+        }
+    }
+}
+
+/// Values offered when asking for inputs: what's recorded, else a sensible
+/// default.
+#[derive(Debug, Clone, Default)]
+pub struct Defaults {
+    pub mounts: BTreeMap<String, String>,
+    pub endpoints: BTreeMap<String, String>,
+}
+
+fn mount_label(container_path: &str) -> String {
+    format!("  directory on this machine to mount at {container_path}")
+}
+
+/// Prompt for a line, showing `default` in brackets; empty input takes the
+/// default. `None` when there's neither an answer nor a default.
+fn prompt_line(label: &str, default: Option<&String>) -> Result<Option<String>> {
+    match default {
+        Some(d) => print!("{label} [{d}]: "),
+        None => print!("{label}: "),
+    }
+    std::io::stdout().flush()?;
+    let mut s = String::new();
+    std::io::stdin().lock().read_line(&mut s)?;
+    let s = s.trim();
+    Ok(if s.is_empty() {
+        default.cloned()
+    } else {
+        Some(s.to_owned())
+    })
 }
 
 /// Two container→host mappings conflict when their container paths are equal
@@ -220,7 +288,46 @@ impl Provisioner {
         Ok(tags.models.into_iter().map(|m| m.name).collect())
     }
 
+    /// Defaults for this realm's inputs: recorded values first; for mounts
+    /// otherwise `<state_dir>/realms/<realm>/mounts<container path>`
+    /// (native runs only: a container can't choose host paths).
+    pub fn defaults(&self, m: &RealmManifest, lock: Option<&Lock>) -> Defaults {
+        let mut d = Defaults::default();
+        for p in &m.paths {
+            let recorded = lock.and_then(|l| l.mounts.get(&p.container_path)).cloned();
+            let suggested = (!running_in_container()).then(|| {
+                let mut path = self
+                    .state
+                    .dir()
+                    .join("realms")
+                    .join(&m.realm)
+                    .join("mounts");
+                for part in p.container_path.split('/').filter(|s| !s.is_empty()) {
+                    path.push(part);
+                }
+                path.to_string_lossy().to_string()
+            });
+            if let Some(v) = recorded.or(suggested) {
+                d.mounts.insert(p.container_path.clone(), v);
+            }
+        }
+        if let Some(lock) = lock {
+            d.endpoints = lock.server_endpoints.clone();
+        }
+        d
+    }
+
     pub async fn observe(&self, m: &RealmManifest) -> Result<Observation> {
+        // Recorded mount sources that don't exist (natively visible only).
+        let missing_mount_sources = match self.state.load_lock(&m.realm)? {
+            Some(lock) if !running_in_container() => lock
+                .mounts
+                .iter()
+                .filter(|(_, host)| !Path::new(host).is_dir())
+                .map(|(c, _)| c.clone())
+                .collect(),
+            _ => HashSet::new(),
+        };
         let stored = self.state.load_secrets()?;
         let secrets_present = m
             .secrets
@@ -241,6 +348,7 @@ impl Provisioner {
             secrets_present,
             agentrealm_version: env!("CARGO_PKG_VERSION").to_owned(),
             supported_rules: realm_policy::conformance::SUPPORTED_VERSIONS.to_vec(),
+            missing_mount_sources,
         })
     }
 
@@ -353,6 +461,23 @@ impl Provisioner {
                             p.container_path, other.realm
                         )));
                     }
+                }
+            }
+        }
+
+        // Create host directories for the mounts being set, so a new path
+        // just works (natively; a container can't create host paths).
+        if !running_in_container() {
+            for (container, host) in &answers.mounts {
+                if !Path::new(host).exists() {
+                    std::fs::create_dir_all(host).map_err(|e| {
+                        ProvisionError::Input(format!(
+                            "cannot create {host} (for {container}): {e}. Choose a directory \
+                             on this machine you can write to (agentrealm upgrade {} --reconfigure)",
+                            m.realm
+                        ))
+                    })?;
+                    progress(format!("created {host} for {container}"));
                 }
             }
         }
@@ -593,6 +718,7 @@ mod tests {
             secrets_present: HashSet::new(),
             agentrealm_version: "0.1.0".into(),
             supported_rules: vec![1],
+            missing_mount_sources: HashSet::new(),
         }
     }
 
@@ -722,6 +848,8 @@ mod tests {
         let dir = state.dir().to_path_buf();
         let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
         let mut quiet = |_: String| {};
+        let srv_a = dir.join("srv-a").to_string_lossy().to_string();
+        let srv_b = dir.join("srv-b").to_string_lossy().to_string();
         let answer = |host: &str| {
             let mut a = Answers::default();
             a.secrets
@@ -733,7 +861,7 @@ mod tests {
         p.apply(
             &ma,
             &p.plan(&ma).await.unwrap().0,
-            &answer("/srv/a"),
+            &answer(&srv_a),
             &mut quiet,
         )
         .await
@@ -743,13 +871,13 @@ mod tests {
             .apply(
                 &mb,
                 &p.plan(&mb).await.unwrap().0,
-                &answer("/srv/b"),
+                &answer(&srv_b),
                 &mut quiet,
             )
             .await
             .unwrap_err();
         assert!(
-            matches!(err, ProvisionError::Conflict(ref m) if m.contains("/srv/a")),
+            matches!(err, ProvisionError::Conflict(ref m) if m.contains(&srv_a)),
             "{err}"
         );
         assert!(
@@ -760,7 +888,7 @@ mod tests {
         p.apply(
             &mb,
             &p.plan(&mb).await.unwrap().0,
-            &answer("/srv/a"),
+            &answer(&srv_a),
             &mut quiet,
         )
         .await
@@ -925,6 +1053,59 @@ mod tests {
             "MCP probes unaffected"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_mount_path_is_asked_again_and_new_paths_are_created() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let m = manifest(true);
+        let mut quiet = |_: String| {};
+        // First install with a typo'd path: it's created, so it exists.
+        let typo = dir.join("typo");
+        let mut a = Answers::default();
+        a.secrets
+            .insert("AGENTREALM_TEST_TOKEN_XYZ".into(), "t".into());
+        a.mounts
+            .insert("/app/data".into(), typo.to_string_lossy().into());
+        let plan = p.plan(&m).await.unwrap().0;
+        p.apply(&m, &plan, &a, &mut quiet).await.unwrap();
+        assert!(typo.is_dir(), "missing host directories are created");
+
+        // The source disappears: the mount needs input again, defaulting to the record.
+        std::fs::remove_dir_all(&typo).unwrap();
+        let (plan, lock) = p.plan(&m).await.unwrap();
+        assert!(
+            plan.of(Class::NeedsInput)
+                .any(|i| matches!(i.action, Action::MapMount { .. }))
+        );
+        let d = p.defaults(&m, lock.as_ref());
+        assert_eq!(d.mounts["/app/data"], typo.to_string_lossy());
+
+        // Correcting it with an answer applies and creates the new path.
+        let fixed = dir.join("fixed");
+        let mut a = Answers::default();
+        a.mounts
+            .insert("/app/data".into(), fixed.to_string_lossy().into());
+        let lock = p.apply(&m, &plan, &a, &mut quiet).await.unwrap();
+        assert_eq!(lock.mounts["/app/data"], fixed.to_string_lossy());
+        assert!(fixed.is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_default_mount_lives_under_the_state_dir() {
+        let state = temp_state();
+        let dir = state.dir().to_path_buf();
+        let p = Provisioner::new(state, "http://127.0.0.1:1").unwrap();
+        let d = p.defaults(&manifest(true), None);
+        if !running_in_container() {
+            assert_eq!(
+                d.mounts["/app/data"],
+                dir.join("realms/r/mounts/app/data").to_string_lossy()
+            );
+        }
     }
 
     #[test]

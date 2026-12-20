@@ -3085,6 +3085,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "async-trait",
  "realm-auth",
  "realm-core",
  "realm-runtime",
@@ -3166,7 +3167,9 @@ dependencies = [
  "oi-kit-provider-types",
  "oi-kit-providers",
  "realm-core",
+ "realm-policy",
  "realm-store",
+ "reqwest",
  "rmcp",
  "serde",
  "serde_json",
@@ -3174,6 +3177,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
 ]
 

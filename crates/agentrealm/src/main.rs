@@ -54,6 +54,10 @@ enum Command {
         /// Druid to assume (defaults to the only eligible one).
         #[arg(long = "as", value_name = "DRUID")]
         druid: Option<String>,
+        /// Approve tool calls that need approval (writes, URL fetches);
+        /// without it they are denied, since there's no one to ask.
+        #[arg(long)]
+        approve: bool,
         /// Elemental slug (must be in a realm the druid reaches).
         elemental: String,
         /// The task for the Elemental.
@@ -75,6 +79,10 @@ enum Command {
         /// Apply automatic changes without asking.
         #[arg(long, short)]
         yes: bool,
+        /// Ask for every input again (mounts, endpoints, secrets), offering
+        /// the current values.
+        #[arg(long)]
+        reconfigure: bool,
     },
     /// Reconcile an installed realm with the deployment's current requirements.
     Upgrade {
@@ -86,6 +94,10 @@ enum Command {
         answers: Option<PathBuf>,
         #[arg(long, short)]
         yes: bool,
+        /// Ask for every input again (mounts, endpoints, secrets), offering
+        /// the current values.
+        #[arg(long)]
+        reconfigure: bool,
     },
     /// Provisioning state of the hosted realms (drift, missing inputs).
     Status { realm: Option<String> },
@@ -129,9 +141,10 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Run {
             druid,
+            approve,
             elemental,
             prompt,
-        } => run_once(config, druid, elemental, prompt).await,
+        } => run_once(config, druid, approve, elemental, prompt).await,
         Command::Login => login(config).await,
         Command::Logout => {
             let store = CredentialStore::new(&config.auth);
@@ -147,12 +160,17 @@ async fn main() -> anyhow::Result<()> {
             realm,
             answers,
             yes,
+            reconfigure,
         } => {
             provision::reconcile(
                 &config,
                 &realm,
                 provision::Mode::Install,
-                provision::Options { answers, yes },
+                provision::Options {
+                    answers,
+                    yes,
+                    reconfigure,
+                },
             )
             .await
         }
@@ -161,12 +179,17 @@ async fn main() -> anyhow::Result<()> {
             plan,
             answers,
             yes,
+            reconfigure,
         } => {
             provision::reconcile(
                 &config,
                 &realm,
                 provision::Mode::Upgrade { plan_only: plan },
-                provision::Options { answers, yes },
+                provision::Options {
+                    answers,
+                    yes,
+                    reconfigure,
+                },
             )
             .await
         }
@@ -226,10 +249,22 @@ async fn serve(config: RealmConfig) -> anyhow::Result<()> {
 /// Runtime settings, including secrets provisioned by `install`.
 fn runtime_settings(config: &RealmConfig) -> RuntimeSettings {
     let mut settings = RuntimeSettings::from_config(config);
-    match realm_provision::NodeState::new(config.state_dir()).load_secrets() {
+    let state = realm_provision::NodeState::new(config.state_dir());
+    match state.load_secrets() {
         Ok(secrets) => settings.secrets = secrets,
         Err(e) => tracing::warn!(error = %e, "could not read provisioned secrets"),
     }
+    // Provisioned mounts of every installed realm: where file:/// paths live.
+    let mut mounts = std::collections::BTreeMap::new();
+    for realm in state.locked_realms() {
+        if let Ok(Some(lock)) = state.load_lock(&realm) {
+            mounts.extend(lock.mounts);
+        }
+    }
+    settings.files = Arc::new(realm_runtime::tools::FileAccess {
+        mounts,
+        in_container: realm_runtime::tools::FileAccess::detect_container(),
+    });
     settings
 }
 
@@ -317,6 +352,7 @@ async fn whoami(config: RealmConfig) -> anyhow::Result<()> {
 async fn run_once(
     config: RealmConfig,
     druid: Option<String>,
+    approve: bool,
     elemental: String,
     prompt: String,
 ) -> anyhow::Result<()> {
@@ -352,12 +388,39 @@ async fn run_once(
             if let AgentEvent::Message(m) = event
                 && m.is_user_visible()
             {
+                for c in &m.content {
+                    if let realm_runtime::gdk_providers::conversation::message::MessageContent::ToolResponse(r) = c {
+                        let out_text = match &r.tool_result {
+                            Ok(res) => res
+                                .content
+                                .iter()
+                                .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            Err(e) => e.message.to_string(),
+                        };
+                        let short: String = out_text.chars().take(300).collect();
+                        let _ = writeln!(out, "[result] {short}");
+                    }
+                    if let Some(req) = c.as_tool_request()
+                        && let Ok(call) = &req.tool_call
+                    {
+                        let args = call.arguments.clone().map(serde_json::Value::Object);
+                        let _ =
+                            write!(out, "\n[tool] {} {}\n", call.name, args.unwrap_or_default());
+                    }
+                }
                 let _ = write!(out, "{}", m.as_concat_text());
                 let _ = out.flush();
             }
         }
     });
 
+    let approver: Arc<dyn realm_runtime::tools::Approver> = if approve {
+        Arc::new(realm_runtime::tools::AllowAll)
+    } else {
+        Arc::new(realm_runtime::tools::DenyAll)
+    };
     let request = ActivityRequest {
         elemental: elemental.clone(),
         task_description: prompt,
@@ -365,7 +428,7 @@ async fn run_once(
         context: Default::default(),
     };
     let result = tokio::select! {
-        r = session.run_turn(&catalog, &elemental, &request, tx) => r?,
+        r = session.run_turn(&catalog, &elemental, &request, approver, tx) => r?,
         _ = tokio::signal::ctrl_c() => {
             session.cancel();
             anyhow::bail!("cancelled");

@@ -64,6 +64,9 @@ pub struct Observation {
     pub agentrealm_version: String,
     /// Rules versions this build conforms to.
     pub supported_rules: Vec<u32>,
+    /// Container paths whose recorded host source doesn't exist (native
+    /// runs only; a container can't see host paths).
+    pub missing_mount_sources: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +215,20 @@ pub fn plan(m: &RealmManifest, lock: Option<&Lock>, obs: &Observation) -> Plan {
     // Paths to mount.
     for p in &m.paths {
         match lock.and_then(|l| l.mounts.get(&p.container_path)) {
+            // A recorded source that doesn't exist isn't satisfied: ask again
+            // (the recorded value is offered as the default).
+            Some(host) if obs.missing_mount_sources.contains(&p.container_path) => {
+                items.push(item(
+                    Class::NeedsInput,
+                    Action::MapMount {
+                        container_path: p.container_path.clone(),
+                    },
+                    format!(
+                        "directory on this machine to mount at {} (recorded {host} does not exist)",
+                        p.container_path
+                    ),
+                ))
+            }
             Some(host) => items.push(item(
                 Class::Satisfied,
                 Action::None,
@@ -223,7 +240,7 @@ pub fn plan(m: &RealmManifest, lock: Option<&Lock>, obs: &Observation) -> Plan {
                     container_path: p.container_path.clone(),
                 },
                 format!(
-                    "host path for {} (used by {})",
+                    "directory on this machine to mount at {} (used by {})",
                     p.container_path,
                     p.used_by.join(", ")
                 ),
@@ -388,6 +405,7 @@ mod tests {
             secrets_present: secrets.iter().map(|s| s.to_string()).collect(),
             agentrealm_version: "0.1.0".into(),
             supported_rules: vec![1],
+            missing_mount_sources: HashSet::new(),
         }
     }
 
@@ -472,6 +490,29 @@ mod tests {
                     }
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_mount_whose_source_is_missing_is_asked_again() {
+        let m = manifest();
+        let mut lock = Lock {
+            realm: "r".into(),
+            manifest_hash: m.content_hash(),
+            ..Default::default()
+        };
+        lock.mounts.insert("/app/data".into(), "/typo/path".into());
+        let mut o = obs(&["gemma4:31b"], &["GITHUB_TOKEN"]);
+        o.missing_mount_sources.insert("/app/data".into());
+        let p = plan(&m, Some(&lock), &o);
+        let item = p
+            .of(Class::NeedsInput)
+            .find(|i| matches!(&i.action, Action::MapMount { .. }))
+            .expect("the mount is asked again");
+        assert!(
+            item.summary.contains("/typo/path does not exist"),
+            "{}",
+            item.summary
         );
     }
 

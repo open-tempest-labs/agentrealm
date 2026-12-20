@@ -171,6 +171,7 @@ impl ElementalAgent {
         &self,
         prompt: String,
         context: Vec<(String, String)>,
+        tools: Option<Arc<crate::tools::RealmTools>>,
         events: mpsc::UnboundedSender<AgentEvent>,
         cancel: CancellationToken,
     ) -> Result<TurnResult> {
@@ -187,7 +188,11 @@ impl ElementalAgent {
             self.spec.model.clone(),
         );
         // Phase 3 adds realm-bound MCP tools and realm-native tools here.
-        let tools = ToolOperation::<Snapshot>::new();
+        let mut tools_op = ToolOperation::<Snapshot>::new();
+        if let Some(tools) = tools {
+            tools_op = tools_op.with_provider(tools);
+        }
+        let tools = tools_op;
         let machine = StateMachine::new(
             vec![
                 Step::Operation(Arc::new(SystemPrompt {
@@ -286,7 +291,7 @@ mod tests {
         });
         let first = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            agent.run_turn("ping".into(), vec![], tx.clone(), turn.clone()),
+            agent.run_turn("ping".into(), vec![], None, tx.clone(), turn.clone()),
         )
         .await
         .expect("cancellation should end the hung turn")
@@ -295,7 +300,13 @@ mod tests {
         assert_eq!(first.text, "");
 
         let second = agent
-            .run_turn("ping again".into(), vec![], tx, CancellationToken::new())
+            .run_turn(
+                "ping again".into(),
+                vec![],
+                None,
+                tx,
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(second.text, "pong");

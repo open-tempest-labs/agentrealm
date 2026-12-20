@@ -34,6 +34,9 @@ pub enum ProvisionError {
     Ollama(String),
     #[error("answers file: {0}")]
     Answers(String),
+    /// An input (typed or from an answers file) can't be used.
+    #[error("{0}")]
+    Input(String),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error(transparent)]

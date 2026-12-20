@@ -17,6 +17,8 @@ pub enum Mode {
 pub struct Options {
     pub answers: Option<PathBuf>,
     pub yes: bool,
+    /// Ask for every input again, offering the current values.
+    pub reconfigure: bool,
 }
 
 fn provisioner(config: &RealmConfig) -> anyhow::Result<Provisioner> {
@@ -114,6 +116,15 @@ pub async fn reconcile(
         }
         None => Answers::default(),
     };
+    let interactive = std::io::stdin().is_terminal();
+    let defaults = p.defaults(&m, lock.as_ref());
+    if opts.reconfigure {
+        if !interactive {
+            bail!("--reconfigure asks for each input, so it needs a terminal (or use --answers)");
+        }
+        println!("\nReconfigure (Enter keeps the value shown):");
+        answers.gather_reconfigure(&m, &defaults)?;
+    }
     // Explicit answers are always applied, e.g. to correct a mount path or an
     // endpoint on an otherwise satisfied realm.
     if plan.is_satisfied() && answers.is_empty() {
@@ -121,11 +132,12 @@ pub async fn reconcile(
         return verify(&p, &m).await;
     }
 
-    let interactive = std::io::stdin().is_terminal();
     if plan.has(Class::NeedsInput) && interactive {
-        println!("\nInputs needed:");
-        answers.gather_interactively(&plan)?;
+        println!("\nInputs needed (Enter accepts the value in brackets):");
+        answers.gather_interactively(&plan, &defaults)?;
     }
+    // Headless runs take the default for any mount still unanswered.
+    answers.fill_mount_defaults(&plan, &defaults);
     // Every apply writes node state (secrets, lock, mounts): confirm, or
     // require --yes when there's no terminal to ask.
     if !opts.yes {
@@ -169,7 +181,11 @@ async fn verify(p: &Provisioner, m: &RealmManifest) -> anyhow::Result<()> {
     }
     let failed = checks.iter().filter(|c| !c.ok).count();
     if failed > 0 {
-        bail!("{failed} verification check(s) failed");
+        bail!(
+            "{failed} verification check(s) failed; to change inputs run \
+             `agentrealm upgrade {} --reconfigure` (or pass --answers)",
+            m.realm
+        );
     }
     Ok(())
 }
@@ -208,7 +224,9 @@ pub async fn status(config: &RealmConfig, realm: Option<String>) -> anyhow::Resu
             if failed.is_empty() {
                 "up to date"
             } else {
-                println!("{r}: degraded: verification failed:");
+                println!(
+                    "{r}: degraded: verification failed (fix: agentrealm upgrade {r} --reconfigure):"
+                );
                 for f in failed {
                     println!("  - {f}");
                 }

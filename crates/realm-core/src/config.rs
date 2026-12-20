@@ -205,9 +205,38 @@ impl RealmConfig {
             check_known_keys(p)?;
             fig = fig.merge(Toml::file(p));
         }
-        fig.merge(Env::prefixed("AGENTREALM_").split("__"))
+        let mut cfg: Self = fig
+            .merge(Env::prefixed("AGENTREALM_").split("__"))
             .extract()
-            .map_err(Box::new)
+            .map_err(Box::new)?;
+        if let Some(p) = path {
+            cfg.resolve_paths_against(p.parent().unwrap_or(Path::new(".")));
+        }
+        Ok(cfg)
+    }
+
+    /// Relative paths written in the config file are relative to that file,
+    /// so `agentrealm` works from any directory. Paths set through
+    /// `AGENTREALM_*` env vars keep the usual meaning (relative to the
+    /// current directory).
+    fn resolve_paths_against(&mut self, base: &Path) {
+        let base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+        let from_env = |var: &str| std::env::var_os(var).is_some();
+        let resolve = |field: &mut Option<PathBuf>, var: &str| {
+            if let Some(p) = field.as_mut()
+                && p.is_relative()
+                && !from_env(var)
+            {
+                *p = base.join(&*p);
+            }
+        };
+        resolve(&mut self.prompts_dir, "AGENTREALM_PROMPTS_DIR");
+        resolve(&mut self.mcp_servers_file, "AGENTREALM_MCP_SERVERS_FILE");
+        resolve(&mut self.state_dir, "AGENTREALM_STATE_DIR");
+        resolve(
+            &mut self.auth.credentials_path,
+            "AGENTREALM_AUTH__CREDENTIALS_PATH",
+        );
     }
 }
 
@@ -233,6 +262,21 @@ mod tests {
         let err = RealmConfig::load(Some(&path)).unwrap_err().to_string();
         assert!(err.contains("providers.mcp_servers_file"), "{err}");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn relative_paths_in_the_file_resolve_against_the_file() {
+        if std::env::var_os("AGENTREALM_PROMPTS_DIR").is_some() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("agentrealm-cfgdir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.toml");
+        std::fs::write(&path, "prompts_dir = \"../prompts\"\n").unwrap();
+        let cfg = RealmConfig::load(Some(&path)).unwrap();
+        let expected = std::fs::canonicalize(&dir).unwrap().join("../prompts");
+        assert_eq!(cfg.prompts_dir.as_deref(), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
